@@ -140,8 +140,8 @@ export const DICTIONARY: Record<CategoryId, Record<string, readonly string[]>> =
     О: ["Овес", "Олеандер", "Орев", "Ориз", "Орхидеја"],
     П: ["Папрат", "Пашканат", "Пипер", "Пиперка", "Платан", "Портокал", "Праска", "Праз", "Пченица"],
     Р: ["Радич", "Рен", "Рибизла", "Роза", "Ротква", "Рузмарин"],
-    С: ["Салата", "Слива", "Смоква", "Смрека", "Сончоглед", "Спанаќ", "Сусам"],
-    Т: ["Тиква", "Трева", "Туја", "Тутун"],
+    С: ["Слива", "Смоква", "Смрека", "Сончоглед", "Спанаќ", "Сусам"],
+    Т: ["Тиква", "Туја", "Тутун"],
     У: ["Урма"],
     Ф: ["Фасул", "Фенхел", "Фикус", "Фуксија"],
     Х: ["Хељда", "Хибискус", "Хмељ", "Хортензија", "Хризантема"],
@@ -151,7 +151,7 @@ export const DICTIONARY: Record<CategoryId, Record<string, readonly string[]>> =
   },
   zivotno: {
     А: ["Ајкула", "Албатрос", "Алигатор", "Анаконда", "Антилопа", "Ара", "Аргали"],
-    Б: ["Бабушка", "Белица", "Белуга", "Бивол", "Бик", "Болва", "Буба", "Бубамара", "Був", "Бумбар"],
+    Б: ["Бабушка", "Белица", "Белуга", "Бивол", "Бик", "Болва", "Бубамара", "Був", "Бумбар"],
     В: ["Вепар", "Верверица", "Видра", "Волк", "Вошка", "Врана", "Врапче"],
     Г: ["Гавран", "Газела", "Галеб", "Гепард", "Глушец", "Голуб", "Грлица", "Гулаб", "Гуска", "Гуштер"],
     Д: ["Дабар", "Делфин", "Дивокоза", "Дрозд", "Дропла"],
@@ -166,16 +166,145 @@ export const DICTIONARY: Record<CategoryId, Record<string, readonly string[]>> =
     Н: ["Норка", "Носорог", "Нуркач"],
     О: ["Овен", "Овца", "Опосум", "Орангутан", "Орел", "Оса", "Осел"],
     П: ["Пајак", "Папагал", "Пастрмка", "Патка", "Паун", "Пеликан", "Пеперутка", "Пес", "Пијавица", "Пингвин", "Платика", "Пчела", "Пух"],
-    Р: ["Рак", "Ракун", "Риба", "Рис"],
+    Р: ["Рак", "Ракун", "Рис"],
     С: ["Саламандер", "Сарна", "Свиња", "Скакулец", "Славеј", "Слон", "Смок", "Сокол", "Сом", "Стоногалка", "Страчка", "Стршлен"],
     Т: ["Твор", "Теле", "Термит", "Тетреб", "Тигар", "Тритон"],
     Ф: ["Фазан", "Фламинго", "Фока", "Форела", "Фретка"],
     Х: ["Хермелин", "Хиена", "Хрчак"],
-    Ц: ["Цврчок", "Циветка", "Цикада", "Црв"],
+    Ц: ["Цврчок", "Циветка", "Цикада"],
     Ч: ["Чавка", "Чапја", "Чешљугар", "Чинчила", "Чучулига"],
     Ш: ["Шаран", "Шкорпија", "Штрк", "Штука"],
   },
 };
+
+/**
+ * Answers that must never be accepted, whatever the model or Wikipedia says:
+ * the category's own name and the generic class nouns a category asks you to
+ * make concrete („Храна / Пијалак“ → „храна“, „Животно“ → „риба“).
+ *
+ * Plurals are listed next to the singular because Macedonian blocks answers in
+ * the plural anyway, and definite forms („храната“, „градовите“) are caught by
+ * stripping the article suffix in `isGenericAnswer`.
+ */
+const GENERIC_ANSWERS: readonly string[] = [
+  // The category names themselves.
+  "храна",
+  "храни",
+  "пијалак",
+  "пијалаци",
+  "пијалоци",
+  "држава",
+  "држави",
+  "град",
+  "градови",
+  "река",
+  "реки",
+  "животно",
+  "животни",
+  "планина",
+  "планини",
+  "растение",
+  "растенија",
+  "личност",
+  "личности",
+  "позната личност",
+  "познати личности",
+  "филм",
+  "филмови",
+  "серија",
+  "серии",
+  "серијали",
+  "спорт",
+  "спортови",
+  "клуб",
+  "клубови",
+  "предмет",
+  "предмети",
+  "бренд",
+  "брендови",
+  // Generic class nouns, when a specific example is required.
+  "птица",
+  "птици",
+  "риба",
+  "риби",
+  "инсект",
+  "инсекти",
+  "цицач",
+  "цицачи",
+  "влекач",
+  "влекачи",
+  "водоземец",
+  "водоземци",
+  "дрво",
+  "дрва",
+  "дрвја",
+  "цвеќе",
+  "цвеќиња",
+  "билка",
+  "билки",
+  "овошје",
+  "овошја",
+  "зеленчук",
+  "зеленчуци",
+  "јадење",
+  "јадења",
+  "состојка",
+  "состојки",
+  "актер",
+  "актери",
+  "пејач",
+  "пејачи",
+  "спортист",
+  "спортисти",
+  "фудбалер",
+  "фудбалери",
+];
+
+const GENERIC_INDEX: ReadonlySet<string> = new Set(GENERIC_ANSWERS.map(normalizeAnswer));
+
+/** Vowel-less stems, so „реките“ still resolves to „река“. */
+const GENERIC_STEMS: ReadonlySet<string> = new Set(
+  GENERIC_ANSWERS.map(normalizeAnswer).map((word) =>
+    word.length >= 4 ? word.replace(/[аеиоу]$/u, "") : word,
+  ),
+);
+
+/** Definite-article and plural endings that hide a generic word. */
+const INFLECTION_SUFFIXES = [
+  "ите",
+  "ата",
+  "ото",
+  "ови",
+  "еви",
+  "иот",
+  "та",
+  "то",
+  "от",
+  "ов",
+  "ев",
+  "и",
+  "а",
+  "е",
+];
+
+/**
+ * True for a category name, a generic class noun, or a direct definite/
+ * plural form of one — checked before the dictionary, Groq or Wikipedia.
+ */
+export function isGenericAnswer(text: string): boolean {
+  const normalized = normalizeAnswer(text);
+  if (!normalized) return false;
+  if (GENERIC_INDEX.has(normalized)) return true;
+
+  for (const suffix of INFLECTION_SUFFIXES) {
+    if (!normalized.endsWith(suffix)) continue;
+    const stem = normalized.slice(0, normalized.length - suffix.length).trim();
+    if (stem.length < 3) continue;
+    if (GENERIC_INDEX.has(stem) || GENERIC_STEMS.has(stem)) return true;
+  }
+
+  return false;
+}
 
 function toWordSet(words: Record<string, readonly string[]>): ReadonlySet<string> {
   return new Set(Object.values(words).flat().map((word) => normalizeAnswer(word)));

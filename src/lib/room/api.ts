@@ -1,0 +1,543 @@
+import { DAILY_LETTERS } from "@/lib/game/constants";
+import { normalizeAnswer } from "@/lib/game/normalize";
+import { getSupabase, withTimeout } from "@/lib/game/supabase";
+import { transliterate } from "@/lib/game/transliterate";
+import { DEFAULT_ROOM_CATEGORIES, sanitizeCategories } from "./categories";
+import type {
+  MpPlayer,
+  MpRoom,
+  MpSubmission,
+  RoomCategory,
+  RoomStatus,
+  StoredAnswer,
+} from "./types";
+
+const ROOMS = "mp_rooms";
+const PLAYERS = "mp_players";
+const SUBMISSIONS = "mp_submissions";
+
+/** No 0/O/1/I, so a code read aloud or from a screenshot stays unambiguous. */
+const CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+export const ROOM_CODE_LENGTH = 5;
+
+type Row = Record<string, unknown>;
+
+export type ApiResult =
+  | { ok: true; code?: string }
+  /** `error` is a known code; `detail` is the raw Supabase code + message. */
+  | { ok: false; error: string; detail?: string };
+
+export type RoomData = {
+  room: MpRoom;
+  players: MpPlayer[];
+  submissions: MpSubmission[];
+  me: MpPlayer | null;
+};
+
+export function isMultiplayerEnabled(): boolean {
+  return getSupabase() !== null;
+}
+
+/**
+ * True when the multiplayer tables have not been created yet, so the UI can
+ * point at supabase/schema.sql instead of blaming the network.
+ */
+function isSchemaError(error: unknown): boolean {
+  const value = error as { code?: string; message?: string } | null;
+  if (!value) return false;
+  if (value.code === "42P01" || value.code === "42703" || value.code === "PGRST205") return true;
+  const message = value.message ?? "";
+  return /does not exist|schema cache/i.test(message);
+}
+
+/**
+ * A failed database call. The raw code and message are kept, so a missing
+ * GRANT or RLS rule is visible in the UI instead of a generic apology.
+ */
+function dbFailure(error: unknown): { ok: false; error: string; detail: string } {
+  const value = error as { code?: string; message?: string } | null;
+  const code = value?.code ? `${value.code}: ` : "";
+  return {
+    ok: false,
+    error: isSchemaError(error) ? "schema" : "db",
+    detail: `${code}${value?.message ?? "непозната грешка од базата"}`,
+  };
+}
+
+/** Friendly text for a failure, with the real Supabase message appended. */
+export function apiErrorMessage(
+  result: { error: string; detail?: string },
+  known: Record<string, string>,
+): string {
+  const base = known[result.error];
+  if (result.detail) return base ? `${base} (${result.detail})` : result.detail;
+  return base ?? "Нешто тргна наопаку.";
+}
+
+export function normalizeRoomCode(value: string): string {
+  return value
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, "")
+    .slice(0, ROOM_CODE_LENGTH);
+}
+
+function textValue(value: unknown, fallback = ""): string {
+  return typeof value === "string" ? value : fallback;
+}
+
+function toStatus(value: unknown): RoomStatus {
+  return value === "playing" || value === "review" || value === "finished" ? value : "lobby";
+}
+
+function toNumber(value: unknown, fallback = 0): number {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : fallback;
+}
+
+function stringMap(value: unknown): Record<string, string> {
+  if (!value || typeof value !== "object") return {};
+  const result: Record<string, string> = {};
+  for (const [key, item] of Object.entries(value as Row)) {
+    if (typeof item === "string") result[key] = item;
+  }
+  return result;
+}
+
+function storedAnswers(value: unknown): Record<string, StoredAnswer> {
+  if (!value || typeof value !== "object") return {};
+  const result: Record<string, StoredAnswer> = {};
+  for (const [slot, item] of Object.entries(value as Row)) {
+    if (!item || typeof item !== "object") continue;
+    const entry = item as Row;
+    const text = textValue(entry.text);
+    if (!text) continue;
+    result[slot] = {
+      text,
+      normalized: textValue(entry.normalized) || normalizeAnswer(text),
+      valid: typeof entry.valid === "boolean" ? entry.valid : null,
+    };
+  }
+  return result;
+}
+
+function toRoom(row: Row): MpRoom {
+  return {
+    id: textValue(row.id),
+    hostClientId: textValue(row.host_client_id),
+    status: toStatus(row.status),
+    categories: sanitizeCategories(row.categories),
+    totalRounds: toNumber(row.total_rounds, 5),
+    round: toNumber(row.round, 0),
+    letter: textValue(row.letter) || null,
+    usedLetters: Array.isArray(row.used_letters)
+      ? row.used_letters.filter((value): value is string => typeof value === "string")
+      : [],
+    roundStartedAt: textValue(row.round_started_at) || null,
+    stopTriggeredBy: textValue(row.stop_triggered_by) || null,
+    stopDeadline: textValue(row.stop_deadline) || null,
+  };
+}
+
+function toPlayer(row: Row): MpPlayer {
+  return {
+    id: textValue(row.id),
+    clientId: textValue(row.client_id),
+    nickname: textValue(row.nickname, "Играч"),
+    score: toNumber(row.score),
+    filledCount: toNumber(row.filled_count),
+    answers: stringMap(row.answers),
+  };
+}
+
+function toSubmission(row: Row): MpSubmission {
+  return {
+    id: textValue(row.id),
+    round: toNumber(row.round),
+    clientId: textValue(row.client_id),
+    nickname: textValue(row.nickname, "Играч"),
+    answers: storedAnswers(row.answers),
+    approvals: Array.isArray(row.approvals)
+      ? row.approvals.filter((value): value is string => typeof value === "string")
+      : [],
+  };
+}
+
+export async function fetchRoomState(
+  code: string,
+  clientId: string,
+): Promise<RoomData | "off" | "error" | "unconfigured" | null> {
+  const supabase = getSupabase();
+  if (!supabase) return "off";
+
+  const bundle = await withTimeout(
+    Promise.all([
+      supabase.from(ROOMS).select("*").eq("id", code).maybeSingle(),
+      supabase.from(PLAYERS).select("*").eq("room_id", code).order("joined_at", { ascending: true }),
+      supabase
+        .from(SUBMISSIONS)
+        .select("*")
+        .eq("room_id", code)
+        .order("submitted_at", { ascending: true }),
+    ]),
+  );
+
+  if (!bundle) return "error";
+
+  const [roomResult, playerResult, submissionResult] = bundle;
+  if (roomResult.error) return isSchemaError(roomResult.error) ? "unconfigured" : "error";
+  if (!roomResult.data) return null;
+
+  const players = ((playerResult?.data ?? []) as Row[])
+    .map(toPlayer)
+    .filter((player) => player.clientId.length > 0);
+  const submissions = ((submissionResult?.data ?? []) as Row[])
+    .map(toSubmission)
+    .filter((submission) => submission.clientId.length > 0);
+
+  return {
+    room: toRoom(roomResult.data as Row),
+    players,
+    submissions,
+    me: players.find((player) => player.clientId === clientId) ?? null,
+  };
+}
+
+/* -------------------------------------------------------------------------- */
+/* Lobby                                                                       */
+/* -------------------------------------------------------------------------- */
+
+function createRoomCode(): string {
+  let code = "";
+  for (let index = 0; index < ROOM_CODE_LENGTH; index += 1) {
+    code += CODE_ALPHABET[Math.floor(Math.random() * CODE_ALPHABET.length)];
+  }
+  return code;
+}
+
+function pickLetter(used: readonly string[]): string {
+  const available = DAILY_LETTERS.filter((letter) => !used.includes(letter));
+  const pool = available.length > 0 ? available : DAILY_LETTERS;
+  return pool[Math.floor(Math.random() * pool.length)];
+}
+
+async function addPlayer(code: string, clientId: string, nickname: string): Promise<ApiResult> {
+  const supabase = getSupabase();
+  if (!supabase) return { ok: false, error: "off" };
+
+  const result = await withTimeout(
+    supabase
+      .from(PLAYERS)
+      .upsert({ room_id: code, client_id: clientId, nickname }, { onConflict: "room_id,client_id" }),
+  );
+
+  if (!result) return { ok: false, error: "network" };
+  if (result.error) return dbFailure(result.error);
+  return { ok: true };
+}
+
+/** Create a room and join it as the host. */
+export async function createRoom(nickname: string, clientId: string): Promise<ApiResult> {
+  const supabase = getSupabase();
+  if (!supabase) return { ok: false, error: "off" };
+
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    const code = createRoomCode();
+    const inserted = await withTimeout(
+      supabase.from(ROOMS).insert({
+        id: code,
+        host_client_id: clientId,
+        status: "lobby",
+        categories: DEFAULT_ROOM_CATEGORIES,
+        total_rounds: 5,
+        round: 0,
+        used_letters: [],
+      }),
+    );
+
+    if (!inserted) return { ok: false, error: "network" };
+    if (inserted.error) {
+      // 23505 = the random code is taken; try another one.
+      if (inserted.error.code === "23505") continue;
+      return dbFailure(inserted.error);
+    }
+
+    const joined = await addPlayer(code, clientId, nickname);
+    if (!joined.ok) return joined;
+    return { ok: true, code };
+  }
+
+  return { ok: false, error: "code" };
+}
+
+/** Join by code. Rejoining an existing membership only refreshes the nickname. */
+export async function joinRoom(
+  code: string,
+  clientId: string,
+  nickname: string,
+): Promise<ApiResult> {
+  const supabase = getSupabase();
+  if (!supabase) return { ok: false, error: "off" };
+
+  const room = await withTimeout(
+    supabase.from(ROOMS).select("id, status").eq("id", code).maybeSingle(),
+  );
+  if (!room) return { ok: false, error: "network" };
+  if (room.error) return dbFailure(room.error);
+  if (!room.data) return { ok: false, error: "not-found" };
+
+  const member = await withTimeout(
+    supabase.from(PLAYERS).select("id").eq("room_id", code).eq("client_id", clientId).maybeSingle(),
+  );
+  if (member?.data) return addPlayer(code, clientId, nickname);
+
+  const status = (room.data as Row).status;
+  if (status !== "lobby" && status !== "finished") {
+    return { ok: false, error: "in-progress" };
+  }
+
+  return addPlayer(code, clientId, nickname);
+}
+
+async function updateRoom(id: string, patch: Row): Promise<ApiResult> {
+  const supabase = getSupabase();
+  if (!supabase) return { ok: false, error: "off" };
+
+  const result = await withTimeout(supabase.from(ROOMS).update(patch).eq("id", id));
+  if (!result) return { ok: false, error: "network" };
+  if (result.error) return dbFailure(result.error);
+  return { ok: true };
+}
+
+export function updateRoomCategories(id: string, categories: RoomCategory[]): Promise<ApiResult> {
+  return updateRoom(id, { categories });
+}
+
+export function updateRoomRounds(id: string, totalRounds: number): Promise<ApiResult> {
+  return updateRoom(id, { total_rounds: totalRounds });
+}
+
+/** Pick a fresh letter, start round 1 and clear every player's draft. */
+export async function startRoom(room: MpRoom): Promise<ApiResult> {
+  const supabase = getSupabase();
+  if (!supabase) return { ok: false, error: "off" };
+
+  const letter = pickLetter(room.usedLetters);
+  const started = await updateRoom(room.id, {
+    status: "playing",
+    round: 1,
+    letter,
+    used_letters: [...room.usedLetters, letter],
+    round_started_at: new Date().toISOString(),
+    stop_triggered_by: null,
+    stop_deadline: null,
+  });
+  if (!started.ok) return started;
+
+  await supabase.from(PLAYERS).update({ filled_count: 0, answers: {} }).eq("room_id", room.id);
+  return { ok: true };
+}
+
+/** First СТОП wins: the conditional update keeps a second tap from extending it. */
+export async function triggerStop(
+  roomId: string,
+  nickname: string,
+  seconds: number,
+): Promise<ApiResult> {
+  const supabase = getSupabase();
+  if (!supabase) return { ok: false, error: "off" };
+
+  const deadline = new Date(Date.now() + seconds * 1000).toISOString();
+  const result = await withTimeout(
+    supabase
+      .from(ROOMS)
+      .update({ stop_triggered_by: nickname, stop_deadline: deadline })
+      .eq("id", roomId)
+      .is("stop_deadline", null),
+  );
+
+  if (!result) return { ok: false, error: "network" };
+  if (result.error) return dbFailure(result.error);
+  return { ok: true };
+}
+
+/* -------------------------------------------------------------------------- */
+/* Round                                                                       */
+/* -------------------------------------------------------------------------- */
+
+/** Player draft -> stored answers, transliterated and normalized once. */
+function collectAnswers(
+  categories: readonly RoomCategory[],
+  answers: Record<string, string>,
+): Record<string, StoredAnswer> {
+  const stored: Record<string, StoredAnswer> = {};
+
+  for (const category of categories) {
+    const text = transliterate(answers[String(category.slot)] ?? "").trim();
+    if (!text) continue;
+    stored[String(category.slot)] = { text, normalized: normalizeAnswer(text), valid: null };
+  }
+
+  return stored;
+}
+
+/** Debounced from the round screen: how many fields are filled, and the draft. */
+export async function pushProgress(
+  roomId: string,
+  clientId: string,
+  filledCount: number,
+  answers: Record<string, string>,
+): Promise<void> {
+  const supabase = getSupabase();
+  if (!supabase) return;
+
+  await supabase
+    .from(PLAYERS)
+    .update({ filled_count: filledCount, answers })
+    .eq("room_id", roomId)
+    .eq("client_id", clientId);
+}
+
+/** Write this player's frozen answers into mp_submissions. */
+export async function submitRound(
+  room: MpRoom,
+  player: MpPlayer,
+  answers: Record<string, string>,
+): Promise<ApiResult> {
+  const supabase = getSupabase();
+  if (!supabase) return { ok: false, error: "off" };
+
+  const result = await withTimeout(
+    supabase.from(SUBMISSIONS).upsert(
+      {
+        room_id: room.id,
+        round: room.round,
+        client_id: player.clientId,
+        nickname: player.nickname,
+        answers: collectAnswers(room.categories, answers),
+      },
+      { onConflict: "room_id,round,client_id" },
+    ),
+  );
+
+  if (!result) return { ok: false, error: "network" };
+  if (result.error) return dbFailure(result.error);
+  return { ok: true };
+}
+
+/**
+ * The host fills in the rows of players who closed the tab, using the draft
+ * answers they already synced, so the round can always be reviewed.
+ */
+export async function ensureMissingSubmissions(
+  room: MpRoom,
+  players: readonly MpPlayer[],
+  submissions: readonly MpSubmission[],
+): Promise<void> {
+  const supabase = getSupabase();
+  if (!supabase) return;
+
+  const existing = new Set(
+    submissions.filter((submission) => submission.round === room.round).map((s) => s.clientId),
+  );
+
+  for (const player of players) {
+    if (existing.has(player.clientId)) continue;
+    await supabase.from(SUBMISSIONS).upsert(
+      {
+        room_id: room.id,
+        round: room.round,
+        client_id: player.clientId,
+        nickname: player.nickname,
+        answers: collectAnswers(room.categories, player.answers),
+      },
+      { onConflict: "room_id,round,client_id", ignoreDuplicates: true },
+    );
+  }
+}
+
+export async function updateSubmissionValidity(
+  submissionId: string,
+  answers: Record<string, StoredAnswer>,
+): Promise<void> {
+  const supabase = getSupabase();
+  if (!supabase) return;
+  await supabase.from(SUBMISSIONS).update({ answers }).eq("id", submissionId);
+}
+
+/** Community veto: one more „Одобри“ vote on a rejected answer. */
+export async function approveAnswer(
+  submissionId: string,
+  approvals: readonly string[],
+  clientId: string,
+): Promise<void> {
+  const supabase = getSupabase();
+  if (!supabase) return;
+
+  const next = approvals.includes(clientId) ? [...approvals] : [...approvals, clientId];
+  await supabase.from(SUBMISSIONS).update({ approvals: next }).eq("id", submissionId);
+}
+
+/** Host: bank the round, then move to the next round or the podium. */
+export async function advanceRoom(options: {
+  room: MpRoom;
+  players: readonly MpPlayer[];
+  scores: Map<string, number>;
+}): Promise<ApiResult> {
+  const { room, players, scores } = options;
+  const supabase = getSupabase();
+  if (!supabase) return { ok: false, error: "off" };
+
+  for (const player of players) {
+    await supabase
+      .from(PLAYERS)
+      .update({
+        score: player.score + (scores.get(player.id) ?? 0),
+        filled_count: 0,
+        answers: {},
+      })
+      .eq("id", player.id);
+  }
+
+  if (room.round >= room.totalRounds) {
+    return updateRoom(room.id, {
+      status: "finished",
+      round_started_at: null,
+      stop_triggered_by: null,
+      stop_deadline: null,
+    });
+  }
+
+  const letter = pickLetter(room.usedLetters);
+  return updateRoom(room.id, {
+    status: "playing",
+    round: room.round + 1,
+    letter,
+    used_letters: [...room.usedLetters, letter],
+    round_started_at: new Date().toISOString(),
+    stop_triggered_by: null,
+    stop_deadline: null,
+  });
+}
+
+/** Host: back to the lobby with the same players and a clean score board. */
+export async function restartRoom(roomId: string): Promise<ApiResult> {
+  const supabase = getSupabase();
+  if (!supabase) return { ok: false, error: "off" };
+
+  await supabase.from(SUBMISSIONS).delete().eq("room_id", roomId);
+  await supabase.from(PLAYERS).update({ score: 0, filled_count: 0, answers: {} }).eq("room_id", roomId);
+
+  return updateRoom(roomId, {
+    status: "lobby",
+    round: 0,
+    letter: null,
+    used_letters: [],
+    round_started_at: null,
+    stop_triggered_by: null,
+    stop_deadline: null,
+  });
+}
+
+export function setRoomStatus(id: string, status: RoomStatus): Promise<ApiResult> {
+  return updateRoom(id, { status });
+}

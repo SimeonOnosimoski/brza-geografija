@@ -52,3 +52,173 @@ create policy "One submission per player per day"
   on public.daily_submissions
   for insert
   with check (true);
+
+/* -------------------------------------------------------------------------- */
+/* Играј со приятели — соби во живо (Supabase Realtime)                       */
+/* -------------------------------------------------------------------------- */
+-- Rooms are ephemeral party games between friends, so every table is open to
+-- the anon key: anyone with the 5-character code can read and write them.
+-- There is no personal data here beyond the nickname each player types.
+
+-- An earlier experiment had these three tables with a different shape
+-- (code / room_code / current_round and no round or approvals). They are
+-- unusable for the current code, so replace them — but only while they are
+-- still empty, so a real game is never deleted by re-running this file.
+do $$
+begin
+  if exists (
+    select 1 from information_schema.columns
+    where table_schema = 'public' and table_name = 'mp_rooms' and column_name = 'code'
+  )
+  and not exists (
+    select 1 from information_schema.columns
+    where table_schema = 'public' and table_name = 'mp_rooms' and column_name = 'id'
+  )
+  and not exists (select 1 from public.mp_rooms)
+  then
+    drop table if exists public.mp_submissions cascade;
+    drop table if exists public.mp_players cascade;
+    drop table if exists public.mp_rooms cascade;
+  end if;
+end
+$$;
+
+create table if not exists public.mp_rooms (
+  -- 5 uppercase characters, e.g. BG49K.
+  id text primary key,
+  -- localStorage device id of the player who created the room.
+  host_client_id text not null,
+  status text not null default 'lobby',
+  -- Six slots: 4 fixed (drzava, grad, reka, zivotno) + 2 chosen by the host.
+  -- [{ "slot": 1, "name": "Држава", "classicId": "drzava" }, ...]
+  categories jsonb not null default '[]'::jsonb,
+  total_rounds integer not null default 5,
+  -- 0 in the lobby; 1..total_rounds while the game runs.
+  round integer not null default 0,
+  letter text,
+  used_letters jsonb not null default '[]'::jsonb,
+  round_started_at timestamptz,
+  -- Set by the first player who presses СТОП!; the round freezes at the deadline.
+  stop_triggered_by text,
+  stop_deadline timestamptz,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+
+  constraint mp_rooms_id_format check (id ~ '^[A-Z0-9]{5}$'),
+  constraint mp_rooms_status_values check (status in ('lobby', 'playing', 'review', 'finished')),
+  constraint mp_rooms_total_rounds_values check (total_rounds in (3, 5, 7)),
+  constraint mp_rooms_round_range check (round between 0 and 7)
+);
+
+create table if not exists public.mp_players (
+  id uuid primary key default gen_random_uuid(),
+  room_id text not null references public.mp_rooms (id) on delete cascade,
+  -- localStorage device id; one row per player per room.
+  client_id text not null,
+  nickname text not null,
+  -- Sum of the banked rounds; the live round is added when the host advances.
+  score integer not null default 0,
+  -- Only the count is shown during a round, never the answers themselves.
+  filled_count integer not null default 0,
+  -- Draft answers keyed by slot, flushed by the host if a player disconnects.
+  answers jsonb not null default '{}'::jsonb,
+  joined_at timestamptz not null default now(),
+
+  constraint mp_players_room_client_key unique (room_id, client_id),
+  constraint mp_players_nickname_length check (char_length(nickname) between 1 and 20),
+  constraint mp_players_score_range check (score >= 0),
+  constraint mp_players_filled_range check (filled_count between 0 and 6)
+);
+
+create index if not exists mp_players_room_idx on public.mp_players (room_id, joined_at);
+
+create table if not exists public.mp_submissions (
+  id uuid primary key default gen_random_uuid(),
+  room_id text not null references public.mp_rooms (id) on delete cascade,
+  round integer not null,
+  client_id text not null,
+  nickname text not null default 'Играч',
+  -- slot -> { "text": "Скопје", "normalized": "скопје", "valid": true }
+  -- valid is null until the checker (or the room vote) decides.
+  answers jsonb not null default '{}'::jsonb,
+  -- client ids of the players who voted „Одобри“ on this submission.
+  approvals jsonb not null default '[]'::jsonb,
+  submitted_at timestamptz not null default now(),
+
+  constraint mp_submissions_round_client_key unique (room_id, round, client_id)
+);
+
+create index if not exists mp_submissions_room_round_idx
+  on public.mp_submissions (room_id, round);
+
+alter table public.mp_rooms enable row level security;
+alter table public.mp_players enable row level security;
+alter table public.mp_submissions enable row level security;
+
+-- Rooms are joined by code, so reads are public.
+drop policy if exists "Rooms are public" on public.mp_rooms;
+create policy "Rooms are public" on public.mp_rooms for select using (true);
+
+drop policy if exists "Anyone can create a room" on public.mp_rooms;
+create policy "Anyone can create a room" on public.mp_rooms for insert with check (true);
+
+drop policy if exists "Hosts update their room" on public.mp_rooms;
+create policy "Hosts update their room" on public.mp_rooms for update using (true) with check (true);
+
+-- Any member may press СТОП! and start the round, so no UPDATE is restricted;
+-- the UI keeps lobby and round actions on the host.
+drop policy if exists "Players are public" on public.mp_players;
+create policy "Players are public" on public.mp_players for select using (true);
+
+drop policy if exists "Anyone can join a room" on public.mp_players;
+create policy "Anyone can join a room" on public.mp_players for insert with check (true);
+
+drop policy if exists "Players sync their own row" on public.mp_players;
+create policy "Players sync their own row" on public.mp_players for update using (true) with check (true);
+
+drop policy if exists "Submissions are public" on public.mp_submissions;
+create policy "Submissions are public" on public.mp_submissions for select using (true);
+
+drop policy if exists "Players submit their answers" on public.mp_submissions;
+create policy "Players submit their answers" on public.mp_submissions for insert with check (true);
+
+drop policy if exists "Verdicts and votes update submissions" on public.mp_submissions;
+create policy "Verdicts and votes update submissions" on public.mp_submissions for update using (true) with check (true);
+
+drop policy if exists "Restart clears the round" on public.mp_submissions;
+create policy "Restart clears the round" on public.mp_submissions for delete using (true);
+
+-- Table privileges for the public client keys. Row Level Security above
+-- decides which rows a client may touch; these GRANTs decide whether the
+-- client may touch the table at all (without them even SELECT returns 42501).
+grant usage on schema public to anon, authenticated;
+
+grant select, insert, update, delete
+  on public.mp_rooms, public.mp_players, public.mp_submissions
+  to anon, authenticated;
+
+-- Realtime: the room screen subscribes to these three tables.
+do $$
+begin
+  if exists (select 1 from pg_publication where pubname = 'supabase_realtime') then
+    if not exists (
+      select 1 from pg_publication_tables
+      where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'mp_rooms'
+    ) then
+      alter publication supabase_realtime add table public.mp_rooms;
+    end if;
+    if not exists (
+      select 1 from pg_publication_tables
+      where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'mp_players'
+    ) then
+      alter publication supabase_realtime add table public.mp_players;
+    end if;
+    if not exists (
+      select 1 from pg_publication_tables
+      where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'mp_submissions'
+    ) then
+      alter publication supabase_realtime add table public.mp_submissions;
+    end if;
+  end if;
+end
+$$;

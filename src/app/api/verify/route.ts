@@ -1,6 +1,9 @@
 import { NextResponse } from "next/server";
 import { DAILY_LETTERS } from "@/lib/game/constants";
+import { isDictionaryWord, isGenericAnswer } from "@/lib/game/dictionary";
+import { normalizeAnswer } from "@/lib/game/normalize";
 import { transliterate } from "@/lib/game/transliterate";
+import type { CategoryId } from "@/lib/game/types";
 
 /**
  * Answer verification that costs nothing to run.
@@ -15,11 +18,17 @@ import { transliterate } from "@/lib/game/transliterate";
  * client falls back to "unverified" instead of penalising a real answer.
  */
 const GROQ_ENDPOINT = "https://api.groq.com/openai/v1/chat/completions";
-const GROQ_MODEL = "llama-3.3-70b-versatile";
+/**
+ * `llama-3.3-70b-versatile` was retired; these are the hosted models the free
+ * tier still serves. Override with GROQ_MODEL when the account changes.
+ */
+const GROQ_MODEL = process.env.GROQ_MODEL?.trim() || "openai/gpt-oss-120b";
 /** Budget for the LLM; the Wikipedia fallback needs room after it. */
 const GROQ_TIMEOUT_MS = 3500;
 
 const WIKI_ENDPOINT = "https://mk.wikipedia.org/w/api.php";
+/** REST summary endpoint: one page's description and intro by exact title. */
+const WIKI_SUMMARY_ENDPOINT = "https://mk.wikipedia.org/api/rest_v1/page/summary/";
 const WIKI_TIMEOUT_MS = 3000;
 /** Wikimedia expects a descriptive User-Agent. */
 const WIKI_USER_AGENT = "BrzaGeografija/1.0 (free daily word game; answer verification)";
@@ -36,6 +45,36 @@ const CATEGORY_NAMES: Record<string, string> = {
   rastenie: "Растение",
   zivotno: "Животно",
 };
+
+/** The ids above; anything else is a room host's custom category name. */
+const CLASSIC_CATEGORY_IDS: readonly string[] = Object.keys(CATEGORY_NAMES);
+
+/** A custom category is free Macedonian text, not an essay. */
+const MAX_CATEGORY_LENGTH = 40;
+
+function isClassicCategory(category: string): boolean {
+  return CLASSIC_CATEGORY_IDS.includes(category);
+}
+
+/**
+ * Keep a classic id as it is, otherwise take the host's text as written.
+ * Returns null for something that cannot be a category at all.
+ */
+function normalizeCategory(raw: string): string | null {
+  const value = raw.normalize("NFC").replace(/\s+/g, " ").trim();
+  if (!value) return null;
+
+  const id = value.toLowerCase();
+  if (isClassicCategory(id)) return id;
+
+  if (value.length > MAX_CATEGORY_LENGTH) return null;
+  return value;
+}
+
+/** Case- and spacing-insensitive key, so the model's echo still matches. */
+function categoryKey(value: string): string {
+  return value.normalize("NFC").replace(/\s+/g, " ").trim().toLowerCase();
+}
 
 /**
  * The opening sentence of the summary names what the article is about, and
@@ -68,6 +107,148 @@ const CATEGORY_KEYWORDS: Record<string, readonly string[]> = {
   ],
 };
 
+/**
+ * What a room's custom category expects, as words a Wikipedia summary uses
+ * when the article really is about such a thing. There is no dictionary to
+ * check a custom category against, so the summary itself has to prove the fit;
+ * a category we cannot describe is never confirmed by Wikipedia.
+ */
+const CONTEXT_KEYWORDS: Record<string, readonly string[]> = {
+  person: [
+    "политичар",
+    "глумец",
+    "глумица",
+    "пејач",
+    "пејачка",
+    "музичар",
+    "композитор",
+    "спортист",
+    "фудбалер",
+    "кошаркар",
+    "ракометар",
+    "тенисер",
+    "атлетичар",
+    "писател",
+    "поет",
+    "научник",
+    "филозоф",
+    "уметник",
+    "сликар",
+    "режисер",
+    "историчар",
+    "император",
+    "крал",
+    "кралица",
+    "претседател",
+    "револуционер",
+    "општественик",
+    "роден",
+    "родена",
+    "починал",
+    "починала",
+    "личност",
+  ],
+  film: [
+    "филм",
+    "серија",
+    "телевизиска",
+    "режиран",
+    "режисер",
+    "емитувана",
+    "емитуван",
+    "сезона",
+    "епизода",
+  ],
+  food: [
+    "јадење",
+    "храна",
+    "специјалитет",
+    "десерт",
+    "пијалак",
+    "напиток",
+    "се служи",
+    "се подготвува",
+    "се консумира",
+    "овошје",
+    "зеленчук",
+    "зачин",
+    "млеко",
+    "млечен",
+    "месо",
+    "сирење",
+    "леб",
+    "колач",
+    "торта",
+    "сладолед",
+    "сок",
+    "смути",
+    "чоколадо",
+    "кафе",
+    "чај",
+    "вино",
+    "пиво",
+    "ракија",
+    "производ",
+  ],
+  sport: [
+    "спорт",
+    "клуб",
+    "тим",
+    "екипа",
+    "фудбалски",
+    "кошаркарски",
+    "ракометен",
+    "одбојкарски",
+    "натпревар",
+    "лига",
+    "дисциплина",
+    "играчи",
+    "основан",
+  ],
+  object: [
+    "предмет",
+    "алат",
+    "уред",
+    "направа",
+    "инструмент",
+    "се користи",
+    "опрема",
+    "машина",
+    "садови",
+  ],
+  brand: [
+    "бренд",
+    "компанија",
+    "претпријатие",
+    "производител",
+    "трговска марка",
+    "марка",
+    "производ",
+    "корпорација",
+  ],
+};
+
+/** The keyword group a custom category name promises, if we recognise it. */
+function contextKeywords(category: string): readonly string[] | null {
+  const key = normalizeTerm(category);
+  if (!key) return null;
+
+  if (/личност|познат|славн/.test(key)) return CONTEXT_KEYWORDS.person;
+  if (/филм|сериј/.test(key)) return CONTEXT_KEYWORDS.film;
+  if (/храна|пијалак|јадење|десерт/.test(key)) return CONTEXT_KEYWORDS.food;
+  if (/спорт|клуб|тим/.test(key)) return CONTEXT_KEYWORDS.sport;
+  if (/предмет|алат|уред/.test(key)) return CONTEXT_KEYWORDS.object;
+  if (/бренд|марка|компаниј/.test(key)) return CONTEXT_KEYWORDS.brand;
+
+  // Free text such as „Град во Италија“ or „Македонска река“ names a known
+  // class itself, so the classic keyword lists still apply.
+  for (const keywords of Object.values(CATEGORY_KEYWORDS)) {
+    if (keywords.some((keyword) => keywordIndex(key, keyword) !== -1)) return keywords;
+  }
+
+  return null;
+}
+
 type Entry = { category: string; answer: string };
 type Verdict = { category: string; valid: boolean };
 
@@ -79,19 +260,27 @@ type Verdict = { category: string; valid: boolean };
  */
 const SYSTEM_PROMPT = [
   "Ти си проверувач на одговори за македонската игра „Брза географија“.",
-  "Прифаќаш секој вистински македонски збор или воспоставен назив што точно припаѓа на дадената категорија и започнува со дадената буква.",
-  "Општи правила:",
-  "1. Прифаќаш именки во ЕДНИНА или сопствени имиња. Множината е невалидна: „Мечка“ е валидна, „Мечки“ не е; „Река“ е валидна, „Реки“ не е.",
-  "2. Одговорот треба да биде еден збор или едно сопствено име. Одбиваш придавки, глаголи, изрази од повеќе зборови и случајни фрази.",
-  "3. Одбиваш збор што припаѓа на друга категорија, дури и кога е вистински македонски збор.",
-  "4. Одбиваш само бесмислени зборови, печатни грешки и зборови што не започнуваат со буквата.",
-  "5. Ако одговорот е вистински збор за категоријата, сметај го за валиден дури и кога е редок, странски или необичен. Не го казнувај играчот за оригиналност.",
+  "ОСНОВНО ПРАВИЛО: секој одговор МОРА да биде вистински, конкретен и проверлив поим на македонски (или меѓународно познато сопствено име напишано со кирилица) што строго припаѓа на точно наведената категорија и започнува со дадената буква. Не нагаѓај и не прифаќај „за секој случај“ — сомнежот се решава со false.",
+  "СЕКОГАШ ОДБИВАШ (valid: false):",
+  "1. Самиот назив на категоријата или негова форма: за „Храна / Пијалак“ — „храна“, „пијалак“; за „Држава“ — „држава“; за „Град“ — „град“; за „Река“ — „река“; за „Животно“ — „животно“; за „Планина“ — „планина“; за „Растение“ — „растение“; за „Позната личност“ — „личност“, „позната личност“; за „Филм / Серија“ — „филм“, „серија“; за „Спорт / Клуб“ — „спорт“, „клуб“; за „Предмет“ — „предмет“; за „Бренд“ — „бренд“. Категоријата никогаш не е свој валиден одговор.",
+  "2. Општи класни именки кога се бара конкретен пример: „птица“, „риба“, „инсект“, „цицач“, „влекач“, „водоземец“, „дрво“, „цвеќе“, „билка“, „овошје“, „зеленчук“, „јадење“, „состојка“, „актер“, „пејач“, „спортист“, „фудбалер“. Само конкретен претставник е валиден.",
+  "3. Придавки, глаголи, прилози, изрази од повеќе зборови, случајни фрази, бесмислени зборови, печатни грешки и сè што не започнува со буквата.",
+  "4. Вистински македонски збор сместен во погрешна категорија („Вардар“ за „Држава“ е невалиден).",
+  "5. Множина: прифаќаш именка во ЕДНИНА или сопствено име. „Мечка“ е валидна, „Мечки“ не е; „Река“ е валидна, „Реки“ не е.",
+  "6. Ако не можеш да потврдиш дека поимот постои и и припаѓа на категоријата, врати false — подобро е играчот да го одобри собата отколку лажен позитив.",
   "ЖИВОТНО: прифаќаш СЕКОЈ член на животинското царство — цицачи, птици (на пример „страчка“, „славеј“, „штрк“, „орел“, „врапче“, „гулаб“), риби („сом“, „пастрмка“, „шаран“, „штука“, „крап“), инсекти („скакулец“, „стршлен“, „пчела“, „мравка“, „мува“, „пеперутка“), влекачи, водоземци („смок“, „жаба“, „гуштер“, „желка“), мекотели, ракови, пајаци и црви. Ако суштеството е животно, одговорот е валиден.",
   "РАСТЕНИЕ: прифаќаш дрвја, цвеќиња, билки, зачини, овошје, зеленчук и житарици (на пример „слива“, „спанаќ“, „сончоглед“, „смрека“, „шафран“, „јаболко“, „кромид“, „домат“, „пиперка“). Ако е растение, дел од растение или растителен производ што се нарекува растение, одговорот е валиден.",
   "ДРЖАВА: прифаќаш и стандардно/кратко и официјално име — „Македонија“ и „Северна Македонија“, „Британија“ и „Велика Британија“, „Америка“ и „Соединети Американски Држави“, „Холандија“ и „Нидерландија“. Прифаќаш и држави што не се членки на ОН кога се вистински територии со име.",
   "ГРАД: прифаќаш секое населено место, и македонско и странско, со краткото или целото име („Скопје“, „Њу Јорк“, „Мексико Сити“).",
   "РЕКА: прифаќаш реки, притоки и канали со краткото или целото име („Вардар“, „Голема Морава“, „Рио Гранде“).",
   "ПЛАНИНА: прифаќаш планини, планински масиви и нивни врвови, и со краткото и со целото име — „Шара“ и „Шар Планина“, „Пелистер“ и „Баба“, „Кораб“ и „Кораб Планина“. Прифаќаш и познат врв кога е очигледно дел од планината.",
+  "СОБА ВО ЖИВО: категоријата може да биде и слободен македонски назив што домаќин го избрал за собата. За него важат истите строги правила: прифаќаш само конкретен, вистински поим што очигледно и припаѓа на таа категорија и започнува со буквата; називот на категоријата и општите класни именки се невалидни и тука.",
+  "ПОЗНАТА ЛИЧНОСТ: вистинска историска личност, славна личност, спортист, уметник, научник или јавна личност — име, презиме или препознатливо уметничко име („Тесла“, „Кирил“, „Моцарт“). „Личност“, „човек“ и „позната личност“ се невалидни.",
+  "ФИЛМ / СЕРИЈА: наслов на вистински објавен филм или телевизиска серија („Титаник“, „Фауда“). „Филм“ и „Серија“ се невалидни.",
+  "ХРАНА / ПИЈАЛАК: конкретно јадење, прехранбен производ, овошје, зеленчук, зачин или пијалак („сарма“, „сирење“, „сок“, „смути“). „Храна“ и „Пијалак“ се СЕКОГАШ невалидни.",
+  "СПОРТ / КЛУБ: вистинска спортска дисциплина или вистински спортски клуб („кошарка“, „Реал Мадрид“). „Спорт“ и „Клуб“ се невалидни.",
+  "ПРЕДМЕТ: конкретен физички предмет или алат („чекан“, „чадор“). „Предмет“ е невалиден.",
+  "БРЕНД: вистински комерцијален бренд, заштитена марка или име на компанија („Кока-Кола“, „Најк“). „Бренд“ и „компанија“ се невалидни.",
   "Одговараш ИСКЛУЧИВО со валиден JSON, без објаснување и без Markdown.",
 ].join(" ");
 
@@ -110,13 +299,15 @@ function parseEntries(body: unknown, letter: string): Entry[] | null {
     if (!value || typeof value !== "object") continue;
     const { category, answer } = value as { category?: unknown; answer?: unknown };
     if (typeof category !== "string" || typeof answer !== "string") continue;
-    if (!(category in CATEGORY_NAMES)) continue;
+
+    const categoryKeyValue = normalizeCategory(category);
+    if (!categoryKeyValue) continue;
 
     const text = transliterate(answer.trim());
     if (text.length === 0 || text.length > 60) continue;
     if (text.charAt(0).toUpperCase() !== letter) continue;
 
-    parsed.push({ category, answer: text });
+    parsed.push({ category: categoryKeyValue, answer: text });
   }
 
   return parsed.length > 0 ? parsed : null;
@@ -136,8 +327,10 @@ function readVerdicts(content: string): Verdict[] | null {
       if (!value || typeof value !== "object") continue;
       const { category, valid } = value as { category?: unknown; valid?: unknown };
       if (typeof category !== "string" || typeof valid !== "boolean") continue;
-      if (!(category in CATEGORY_NAMES)) continue;
-      verdicts.push({ category, valid });
+
+      const categoryKeyValue = normalizeCategory(category);
+      if (!categoryKeyValue) continue;
+      verdicts.push({ category: categoryKeyValue, valid });
     }
 
     return verdicts.length > 0 ? verdicts : null;
@@ -159,9 +352,10 @@ async function groqVerdicts(letter: string, entries: Entry[]): Promise<Verdict[]
     "Провери ги следниве одговори (JSON):",
     JSON.stringify(entries),
     "За секој одговор одлучи дали е вистински македонски збор или назив што припаѓа на наведената категорија и започнува со буквата.",
-    "Строго: прифати именка во еднина или сопствено име; одбиј множина („Мечки“), придавки и изрази од повеќе зборови.",
+    "Строго: прифати именка во еднина или конкретно сопствено име. Одбиј: множина („Мечки“), придавки, глаголи, изрази од повеќе зборови, самиот назив на категоријата и општи класни именки („храна“, „пијалак“, „птица“, „риба“, „дрво“, „овошје“, „актер“). Ако не си сигурен дека поимот е вистински и и припаѓа на категоријата, врати false.",
     "Прифати ги сите членови на животинското царство (птици, риби, инсекти, влекачи, водоземци, мекотели, ракови) и сите растенија (дрвја, цвеќиња, билки, зачини, овошје, зеленчук, житарици).",
     "За географија прифати и кратко/разговорно и официјално име: „Шара“ и „Шар Планина“, „Пелистер“ и „Баба“, „Македонија“ и „Северна Македонија“.",
+    "Ако категоријата не е еден од горенаведените идентификатори туку слободен македонски назив (на пример „Позната личност“, „Филм / Серија“, „Спорт / Клуб“, „Бренд“), процени дали одговорот очигледно припаѓа на таа категорија.",
     `Категории: ${Object.entries(CATEGORY_NAMES)
       .map(([id, name]) => `${id} = ${name}`)
       .join(", ")}.`,
@@ -180,8 +374,12 @@ async function groqVerdicts(letter: string, entries: Entry[]): Promise<Verdict[]
       },
       body: JSON.stringify({
         model: GROQ_MODEL,
+        // Strictly factual and repeatable: no sampling, no creative leniency.
         temperature: 0,
-        max_tokens: 500,
+        // The hosted models are reasoning models: the budget must cover their
+        // thinking plus the JSON, otherwise the reply arrives empty.
+        reasoning_effort: "low",
+        max_tokens: 2048,
         response_format: { type: "json_object" },
         messages: [
           { role: "system", content: SYSTEM_PROMPT },
@@ -213,6 +411,12 @@ async function groqVerdicts(letter: string, entries: Entry[]): Promise<Verdict[]
 /* -------------------------------------------------------------------------- */
 
 type WikiPage = { title?: string; extract?: string };
+type WikiSummary = {
+  type?: string;
+  title?: string;
+  description?: string;
+  extract?: string;
+};
 
 /** Case-, punctuation- and space-insensitive comparison key. */
 function normalizeTerm(value: string): string {
@@ -226,6 +430,27 @@ function normalizeTerm(value: string): string {
 
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/**
+ * Macedonian inflects the head noun, so a keyword has to match its stem plus a
+ * short ending: „риб“ covers „риба“, „риби“, „рибот“, while it still cannot
+ * match „рибарење“ or turn „сок“ into „сокол“.
+ */
+const INFLECTION = "(?:ите|ата|ото|ови|еви|та|то|от|а|е|и|о|у)?";
+
+function keywordIndex(haystack: string, keyword: string): number {
+  const query = normalizeTerm(keyword);
+  if (!query) return -1;
+
+  const stem = query.length >= 4 ? query.replace(/[аеиоу]$/u, "") : query;
+  const pattern = new RegExp(`(^| )${escapeRegExp(stem)}${INFLECTION}( |$)`, "u");
+  return haystack.search(pattern);
+}
+
+/** True when the summary says what kind of thing the keyword names. */
+function mentionsKeyword(text: string, keyword: string): boolean {
+  return keywordIndex(normalizeTerm(text), keyword) !== -1;
 }
 
 /** True when `term` appears in `text` as a whole word (diacritics aside). */
@@ -273,12 +498,12 @@ function definitionText(extract: string): string {
 
 /** The category the article defines itself as, from the earliest keyword. */
 function detectCategory(summary: string): string | null {
-  const text = summary.toLowerCase();
+  const text = normalizeTerm(summary);
   let best: { category: string; index: number } | null = null;
 
   for (const [category, keywords] of Object.entries(CATEGORY_KEYWORDS)) {
     for (const keyword of keywords) {
-      const index = text.indexOf(keyword);
+      const index = keywordIndex(text, keyword);
       if (index === -1) continue;
       if (!best || index < best.index) best = { category, index };
     }
@@ -340,6 +565,14 @@ async function wikiVerdict(entry: Entry, timeoutMs: number): Promise<boolean | n
   const cached = wikiCache.get(key);
   if (cached !== undefined) return cached;
 
+  // A custom category has no keyword list of its own, so the search API cannot
+  // prove the fit: the article's own summary has to.
+  if (!isClassicCategory(entry.category)) {
+    const custom = await customCategoryVerdict(entry, Math.min(timeoutMs, 2500));
+    if (custom !== null) rememberVerdict(key, custom);
+    return custom;
+  }
+
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
 
@@ -366,10 +599,55 @@ async function wikiVerdict(entry: Entry, timeoutMs: number): Promise<boolean | n
     const extract = typeof page.extract === "string" ? page.extract.trim() : "";
     if (!extract) return null;
 
-    // An article confirms that a term exists and what it is.
     const valid = confirmsCategory(extract, entry.category);
     rememberVerdict(key, valid);
     return valid;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Fallback verdict for a room's custom category, from the page summary.
+ *
+ * Merely finding an article is not proof — „храна“ has an article too. The
+ * summary must name the kind of thing the category asks for, a disambiguation
+ * page never counts, and a category we cannot describe is rejected rather than
+ * guessed (the room's „Одобри“ vote covers genuine edge cases).
+ *
+ * `true` / `false` are verdicts; `null` means the lookup itself failed.
+ */
+async function customCategoryVerdict(
+  entry: Entry,
+  timeoutMs: number,
+): Promise<boolean | null> {
+  const keywords = contextKeywords(entry.category);
+  if (!keywords) return false;
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    const response = await fetch(
+      `${WIKI_SUMMARY_ENDPOINT}${encodeURIComponent(entry.answer.replace(/ /g, "_"))}`,
+      {
+        headers: { Accept: "application/json", "User-Agent": WIKI_USER_AGENT },
+        signal: controller.signal,
+      },
+    );
+
+    if (response.status === 404) return false;
+    if (!response.ok) return null;
+
+    const data = (await response.json()) as WikiSummary;
+    if (data.type === "disambiguation") return false;
+
+    const summary = `${data.title ?? ""} ${data.description ?? ""} ${data.extract ?? ""}`.trim();
+    if (!summary) return null;
+
+    return keywords.some((keyword) => mentionsKeyword(summary, keyword));
   } catch {
     return null;
   } finally {
@@ -413,25 +691,53 @@ export async function POST(request: Request) {
   }
 
   const startedAt = Date.now();
+  // Keyed by categoryKey so a model echoing different spacing still matches.
   const results = new Map<string, { valid: boolean }>();
+  const display = new Map<string, string>();
+  for (const entry of entries) display.set(categoryKey(entry.category), entry.category);
 
-  const llmVerdicts = await groqVerdicts(letter, entries);
-  if (llmVerdicts) {
-    const asked = new Set(entries.map((entry) => entry.category));
-    for (const verdict of llmVerdicts) {
-      if (asked.has(verdict.category)) {
-        results.set(verdict.category, { valid: verdict.valid });
-      }
+  // Category tautologies and generic class nouns are rejected outright, before
+  // the dictionary, the model or Wikipedia get a say.
+  for (const entry of entries) {
+    if (isGenericAnswer(entry.answer)) {
+      results.set(categoryKey(entry.category), { valid: false });
     }
   }
 
-  // Anything the LLM could not judge goes to the free Wikipedia check.
-  const remaining = entries.filter((entry) => !results.has(entry.category));
-  if (remaining.length > 0) {
-    const budget = Math.max(500, Math.min(WIKI_TIMEOUT_MS, TOTAL_TIMEOUT_MS - (Date.now() - startedAt)));
-    for (const verdict of await wikiVerdicts(remaining, budget)) {
-      if (!results.has(verdict.category)) {
-        results.set(verdict.category, { valid: verdict.valid });
+  // Dictionary first: known classic words resolve without a network round trip.
+  const needsCheck: Entry[] = [];
+  for (const entry of entries) {
+    if (results.has(categoryKey(entry.category))) continue;
+
+    const known =
+      isClassicCategory(entry.category) &&
+      isDictionaryWord(entry.category as CategoryId, normalizeAnswer(entry.answer));
+
+    if (known) results.set(categoryKey(entry.category), { valid: true });
+    else needsCheck.push(entry);
+  }
+
+  if (needsCheck.length > 0) {
+    const llmVerdicts = await groqVerdicts(letter, needsCheck);
+    if (llmVerdicts) {
+      for (const verdict of llmVerdicts) {
+        const key = categoryKey(verdict.category);
+        if (display.has(key) && !results.has(key)) {
+          results.set(key, { valid: verdict.valid });
+        }
+      }
+    }
+
+    // Anything the LLM could not judge goes to the free Wikipedia check.
+    const remaining = needsCheck.filter((entry) => !results.has(categoryKey(entry.category)));
+    if (remaining.length > 0) {
+      const budget = Math.max(
+        500,
+        Math.min(WIKI_TIMEOUT_MS, TOTAL_TIMEOUT_MS - (Date.now() - startedAt)),
+      );
+      for (const verdict of await wikiVerdicts(remaining, budget)) {
+        const key = categoryKey(verdict.category);
+        if (!results.has(key)) results.set(key, { valid: verdict.valid });
       }
     }
   }
@@ -445,8 +751,8 @@ export async function POST(request: Request) {
   return NextResponse.json(
     {
       status: "verified",
-      results: Array.from(results, ([category, verdict]) => ({
-        category,
+      results: Array.from(results, ([key, verdict]) => ({
+        category: display.get(key) ?? key,
         valid: verdict.valid,
       })),
     },

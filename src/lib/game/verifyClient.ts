@@ -1,4 +1,4 @@
-import type { CategoryId, VerificationVerdict } from "./types";
+import type { VerificationVerdict } from "./types";
 
 /**
  * Client-side ceiling: the route gives up after 4s, but the free Wikipedia
@@ -7,7 +7,8 @@ import type { CategoryId, VerificationVerdict } from "./types";
 const VERIFY_TIMEOUT_MS = 8000;
 
 export type VerificationEntry = {
-  category: CategoryId;
+  /** A classic category id or a room host's custom category name. */
+  category: string;
   answer: string;
 };
 
@@ -18,9 +19,9 @@ type VerifyResponse = {
 
 /**
  * Ask the server to verify answers that are not in the local dictionary.
- * Returns a categoryId -> { valid } map, or null when the check is
- * unavailable (no API key, timeout, network or malformed response). Never
- * throws: the results screen must always render.
+ * Returns a category -> { valid } map, or null when the check is unavailable
+ * (no API key, timeout, network or malformed response). Never throws: the
+ * results screen must always render.
  */
 export async function requestVerification(
   letter: string,

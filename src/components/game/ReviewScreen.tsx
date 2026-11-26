@@ -7,6 +7,7 @@ import { getElapsedMs } from "@/lib/game/dailyGame";
 import { buildRankLine, countWordUses } from "@/lib/game/leaderboard";
 import { buildShareText, scoreAnswers, totalWithBonus } from "@/lib/game/scoring";
 import type { DailySession, SubmissionStatus } from "@/lib/game/types";
+import { MultiplayerEntry } from "@/components/room/MultiplayerEntry";
 import { DailyLeaderboard } from "./DailyLeaderboard";
 import { LetterTile } from "./LetterTile";
 import { ScoreRow } from "./ScoreRow";
@@ -136,6 +137,21 @@ export function ReviewScreen({ session, submission }: ReviewScreenProps) {
           Секој точен одговор носи 10 поени, без разлика дали е од речникот или потврден од
           проверката. Бонусот се добива само кога сите шест категории се точни.
         </p>
+      </section>
+
+      <section className="mt-4 rounded-2xl border border-line bg-surface p-4">
+        <div className="flex items-start justify-between gap-2">
+          <div>
+            <h2 className="text-sm font-bold">Играј со пријатели</h2>
+            <p className="mt-1 text-[11px] leading-relaxed text-ink-soft">
+              Денешниот обид е готов — сега отвори соба во живо со код.
+            </p>
+          </div>
+          <span className="shrink-0 rounded-full bg-good/10 px-2 py-0.5 text-[10px] font-bold tracking-[0.1em] text-good uppercase">
+            Во живо
+          </span>
+        </div>
+        <MultiplayerEntry />
       </section>
 
       <TomorrowCountdown />

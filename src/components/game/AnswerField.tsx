@@ -10,6 +10,8 @@ type AnswerFieldProps = {
   value: string;
   letter: string;
   autoFocus?: boolean;
+  /** Frozen once the round is stopped or the answers are submitted. */
+  disabled?: boolean;
   /** "next" for every field but the last, "done" on the last one. */
   enterKeyHint?: "next" | "done";
   onValueChange: (value: string) => void;
@@ -22,6 +24,7 @@ export function AnswerField({
   value,
   letter,
   autoFocus,
+  disabled,
   enterKeyHint = "next",
   onValueChange,
   onEnter,
@@ -80,13 +83,14 @@ export function AnswerField({
           }
         }}
         autoFocus={autoFocus}
+        disabled={disabled}
         autoComplete="off"
         autoCapitalize="off"
         autoCorrect="off"
         spellCheck={false}
         enterKeyHint={enterKeyHint}
         placeholder={`${label} на ${letter}`}
-        className="h-12 w-full rounded-xl border border-line bg-surface px-3.5 text-base font-medium text-ink shadow-sm outline-none transition placeholder:font-normal placeholder:text-ink-soft/40 focus:border-accent focus:ring-4 focus:ring-accent/15"
+        className="h-12 w-full rounded-xl border border-line bg-surface px-3.5 text-base font-medium text-ink shadow-sm outline-none transition placeholder:font-normal placeholder:text-ink-soft/40 focus:border-accent focus:ring-4 focus:ring-accent/15 disabled:bg-paper disabled:text-ink-soft"
       />
     </div>
   );

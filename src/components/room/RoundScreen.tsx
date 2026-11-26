@@ -1,0 +1,195 @@
+"use client";
+
+import { AnswerField } from "@/components/game/AnswerField";
+import { LetterTile } from "@/components/game/LetterTile";
+import { cn } from "@/lib/cn";
+import { formatStopwatch } from "@/lib/game/daily";
+import { STOP_SECONDS } from "@/lib/room/categories";
+import type { MpPlayer, MpRoom } from "@/lib/room/types";
+
+type RoundScreenProps = {
+  room: MpRoom;
+  players: MpPlayer[];
+  me: MpPlayer;
+  answers: Record<string, string>;
+  now: number;
+  /** This player's answers are already in mp_submissions. */
+  hasSubmitted: boolean;
+  onAnswerChange: (slot: string, value: string) => void;
+  onStop: () => void;
+  /** „Завршив (Испрати)“ during someone else's countdown. */
+  onSubmit: () => void;
+};
+
+export function RoundScreen({
+  room,
+  players,
+  me,
+  answers,
+  now,
+  hasSubmitted,
+  onAnswerChange,
+  onStop,
+  onSubmit,
+}: RoundScreenProps) {
+  const letter = room.letter ?? "";
+  const startedAt = room.roundStartedAt ? Date.parse(room.roundStartedAt) : now;
+  const deadline = room.stopDeadline ? Date.parse(room.stopDeadline) : null;
+  const triggerAt = deadline !== null ? deadline - STOP_SECONDS * 1000 : null;
+  const stopped = deadline !== null;
+  const elapsed = Math.max(0, (triggerAt ?? now) - startedAt);
+  const remaining = deadline !== null ? Math.max(0, Math.ceil((deadline - now) / 1000)) : null;
+
+  const filled = room.categories.filter(
+    (category) => (answers[String(category.slot)] ?? "").trim().length > 0,
+  ).length;
+  const allFilled = filled === room.categories.length;
+  const stopper = room.stopTriggeredBy ?? "";
+  const lastIndex = room.categories.length - 1;
+  /** A СТОП! by someone else never locks my fields — only the clock does. */
+  const timeUp = deadline !== null && now >= deadline;
+  const locked = hasSubmitted || timeUp;
+  const countingDown = stopped && !hasSubmitted && !timeUp;
+
+  const focusNext = (index: number) => {
+    const target = room.categories[index + 1];
+    if (!target) {
+      (document.activeElement as HTMLElement | null)?.blur();
+      return;
+    }
+    document.getElementById(`mp-answer-${target.slot}`)?.focus();
+  };
+
+  return (
+    <div className="flex min-h-dvh flex-col">
+      <header className="sticky top-0 z-20 border-b border-line bg-paper/90 backdrop-blur">
+        <div className="mx-auto flex w-full max-w-md items-center gap-3 px-4 py-3">
+          <LetterTile letter={letter} size="sm" />
+          <div className="min-w-0 flex-1">
+            <div className="flex items-baseline justify-between gap-2">
+              <p className="text-[11px] font-bold tracking-[0.12em] text-ink-soft uppercase">
+                Рунда {room.round}/{room.totalRounds} · {room.id}
+              </p>
+              <span className="font-mono text-base font-black tabular-nums text-ink">
+                {formatStopwatch(elapsed)}
+              </span>
+            </div>
+            <div className="mt-1.5 flex gap-1.5 overflow-x-auto pb-0.5">
+              {players.map((player) => {
+                const complete = player.filledCount >= room.categories.length;
+                return (
+                  <span
+                    key={player.id}
+                    className={cn(
+                      "shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-bold whitespace-nowrap",
+                      player.clientId === me.clientId
+                        ? "border-accent bg-accent-soft text-accent"
+                        : "border-line bg-surface text-ink-soft",
+                      complete && "border-good bg-good/10 text-good",
+                    )}
+                  >
+                    {player.nickname}: {player.filledCount}/{room.categories.length}
+                  </span>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      </header>
+
+      <main className="mx-auto w-full max-w-md flex-1 px-4 pt-4 pb-32">
+        {countingDown ? (
+          <div className="mb-4 rounded-2xl bg-flame px-3.5 py-3 text-white shadow-[0_4px_0_#a8430f]">
+            <p className="text-sm font-bold">{stopper} стисна СТОП!</p>
+            <p className="mt-0.5 text-[13px] font-semibold text-white/90">
+              Имаш уште {remaining ?? 0}с да допишеш!
+            </p>
+          </div>
+        ) : hasSubmitted ? (
+          <div className="mb-4 rounded-2xl border border-good/40 bg-good/10 px-3.5 py-3">
+            <p className="text-sm font-bold text-good">Одговорите се испратени.</p>
+            <p className="mt-0.5 text-[11px] text-ink-soft">
+              {stopper ? `${stopper} стисна СТОП!` : "Одговорите се заклучени."}{" "}
+              {remaining && remaining > 0
+                ? `Уште ${remaining}с за другите играчи.`
+                : "Се проверуваат одговорите…"}
+            </p>
+          </div>
+        ) : (
+          <p className="mb-4 text-sm leading-relaxed text-ink-soft">
+            {timeUp ? (
+              "Времето истече — ги праќаме твоите одговори…"
+            ) : (
+              <>
+                Сите одговори започнуваат со{" "}
+                <span className="font-black text-ink">{letter}</span>. Кога некој ќе стисне
+                „СТОП!“, имаш уште {STOP_SECONDS} секунди да допишеш.
+              </>
+            )}
+          </p>
+        )}
+
+        <div className={cn("space-y-3 transition", locked && "opacity-70")}>
+          {room.categories.map((category, index) => (
+            <AnswerField
+              key={category.slot}
+              id={`mp-answer-${category.slot}`}
+              label={category.name}
+              letter={letter}
+              value={answers[String(category.slot)] ?? ""}
+              disabled={locked}
+              enterKeyHint={index === lastIndex ? "done" : "next"}
+              onValueChange={(value) => onAnswerChange(String(category.slot), value)}
+              onEnter={() => focusNext(index)}
+            />
+          ))}
+        </div>
+      </main>
+
+      <footer className="fixed inset-x-0 bottom-0 z-20 border-t border-line bg-paper/95 px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] backdrop-blur">
+        <div className="mx-auto w-full max-w-md">
+          {countingDown ? (
+            <button
+              type="button"
+              onClick={onSubmit}
+              className="h-14 w-full rounded-2xl bg-flame px-4 text-base font-black tracking-wide text-white shadow-[0_6px_0_#a8430f] transition active:translate-y-0.5 active:shadow-[0_4px_0_#a8430f]"
+            >
+              Завршив (Испрати)
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={onStop}
+              disabled={locked}
+              className={cn(
+                "h-14 w-full rounded-2xl px-4 text-base font-black tracking-wide text-white transition",
+                locked
+                  ? "bg-ink/30"
+                  : allFilled
+                    ? "bg-flame shadow-[0_6px_0_#a8430f] active:translate-y-0.5 active:shadow-[0_4px_0_#a8430f]"
+                    : "bg-accent shadow-[0_6px_0_#3f2bb3] active:translate-y-0.5 active:shadow-[0_4px_0_#3f2bb3]",
+              )}
+            >
+              {hasSubmitted
+                ? "Испратено ✓"
+                : allFilled
+                  ? "СТОП! (Завршив)"
+                  : "СТОП!"}
+            </button>
+          )}
+          <p className="mt-2 text-center text-[11px] text-ink-soft">
+            {countingDown
+              ? `Можеш да испратиш и порано — тајмерот истекува за ${remaining ?? 0}с.`
+              : hasSubmitted
+                ? "Твоите одговори се заклучени. Чекаме ги другите…"
+                : timeUp
+                  ? "Времето истече — се праќаат одговорите."
+                  : allFilled
+                    ? "Имаш сите шест — стисни за да им дадеш 10 секунди на другите."
+                    : `${filled}/${room.categories.length} пополнети. Првиот „СТОП!“ го стартува тајмерот.`}
+          </p>
+        </div>
+      </footer>
+    </div>
+  );
+}

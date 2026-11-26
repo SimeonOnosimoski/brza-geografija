@@ -1,33 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-
-async function copyText(text: string): Promise<boolean> {
-  try {
-    if (navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(text);
-      return true;
-    }
-  } catch {
-    // Fall back to the legacy path below.
-  }
-
-  try {
-    const area = document.createElement("textarea");
-    area.value = text;
-    area.setAttribute("readonly", "");
-    area.style.position = "fixed";
-    area.style.top = "0";
-    area.style.opacity = "0";
-    document.body.appendChild(area);
-    area.select();
-    const copied = document.execCommand("copy");
-    document.body.removeChild(area);
-    return copied;
-  } catch {
-    return false;
-  }
-}
+import { copyToClipboard } from "@/lib/clipboard";
 
 export function ShareButton({ text }: { text: string }) {
   const [copied, setCopied] = useState(false);
@@ -40,7 +14,7 @@ export function ShareButton({ text }: { text: string }) {
   }, []);
 
   const handleClick = async () => {
-    const ok = await copyText(text);
+    const ok = await copyToClipboard(text);
     if (!ok) return;
 
     setCopied(true);
