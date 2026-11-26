@@ -37,8 +37,18 @@ export const DAILY_CATEGORIES: readonly Category[] = [
 ];
 
 export const POINTS = {
-  gold: 15,
-  silver: 10,
-  bronze: 5,
+  valid: 10,
+  duplicate: 5,
   miss: 0,
+} as const;
+
+/**
+ * 6/6 speed bonus: +10 for a perfect round under a minute, +5 under 90 s.
+ * Milliseconds, so the stopwatch reading and the bonus always agree.
+ */
+export const SPEED_BONUS = {
+  fast: 10,
+  medium: 5,
+  fastMs: 60_000,
+  mediumMs: 90_000,
 } as const;

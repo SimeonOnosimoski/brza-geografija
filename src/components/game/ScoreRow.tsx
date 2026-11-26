@@ -5,9 +5,8 @@ import { REASON_LABELS, TIER_META } from "@/lib/game/scoring";
 import type { ScoredAnswer } from "@/lib/game/types";
 
 const TIER_STYLES: Record<ScoredAnswer["tier"], string> = {
-  gold: "bg-amber-100 text-amber-900",
-  silver: "bg-slate-100 text-slate-600",
-  bronze: "bg-orange-100 text-orange-900",
+  valid: "bg-emerald-100 text-emerald-800",
+  duplicate: "bg-orange-100 text-orange-900",
   miss: "bg-bad/10 text-bad",
   invalid: "bg-bad/10 text-bad",
 };
@@ -28,13 +27,11 @@ export function ScoreRow({ answer, letter, rarity }: ScoreRowProps) {
       ? `Не започнува со буквата ${letter}`
       : answer.reason === "too-short"
         ? REASON_LABELS["too-short"]
-        : answer.reason === "duplicate"
+        : answer.tier === "duplicate"
           ? REASON_LABELS.duplicate
-          : answer.reason === "verified"
-            ? null
-            : answer.reason === "rejected" || answer.reason === "unverified"
-              ? REASON_LABELS[answer.reason]
-              : null;
+          : answer.reason === "rejected" || answer.reason === "unverified"
+            ? REASON_LABELS[answer.reason]
+            : null;
 
   return (
     <li className="rounded-2xl border border-line bg-surface p-3.5">

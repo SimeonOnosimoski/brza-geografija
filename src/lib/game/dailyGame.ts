@@ -1,6 +1,12 @@
 import { DAILY_CATEGORIES, MAX_ELAPSED_SECONDS } from "./constants";
 import { getDailyLetter, getDayNumber, getSkopjeDateKey } from "./daily";
-import { applyVerification, scoreAnswers, sumPoints } from "./scoring";
+import {
+  applyDuplicates,
+  applyVerification,
+  computeSpeedBonus,
+  scoreAnswers,
+  totalWithBonus,
+} from "./scoring";
 import { transliterate } from "./transliterate";
 import type { DailySession, VerificationVerdict } from "./types";
 
@@ -18,6 +24,7 @@ export function startSession(options: { now?: number; dateKey?: string } = {}): 
     finishedBy: null,
     answers: {},
     results: null,
+    speedBonus: null,
     totalScore: null,
   };
 }
@@ -29,14 +36,18 @@ export function finishSession(session: DailySession, finishedAt: number): DailyS
   const answers = Object.fromEntries(
     Object.entries(session.answers).map(([categoryId, value]) => [categoryId, transliterate(value)]),
   );
-  const results = scoreAnswers(answers, session.letter, DAILY_CATEGORIES);
+  const results = applyDuplicates(scoreAnswers(answers, session.letter, DAILY_CATEGORIES));
+  // Answers still waiting for the API score 0 here, so the bonus is provisional
+  // and is recomputed by applyVerificationToSession once every verdict is in.
+  const speedBonus = computeSpeedBonus(results, Math.max(0, finishedAt - session.startedAt));
   return {
     ...session,
     answers,
     finishedAt,
     finishedBy: "manual",
     results,
-    totalScore: sumPoints(results),
+    speedBonus,
+    totalScore: totalWithBonus(results, speedBonus),
   };
 }
 
@@ -46,7 +57,13 @@ export function applyVerificationToSession(
   verdicts: ReadonlyMap<string, VerificationVerdict> | null,
 ): DailySession {
   const results = applyVerification(session.results ?? [], verdicts);
-  return { ...session, results, totalScore: sumPoints(results) };
+  const speedBonus = computeSpeedBonus(results, getElapsedMs(session));
+  return {
+    ...session,
+    results,
+    speedBonus,
+    totalScore: totalWithBonus(results, speedBonus),
+  };
 }
 
 /**

@@ -5,13 +5,12 @@ export type Category = {
   name: string;
 };
 
-/** Gold = 15, silver = 10, bronze = 5, miss = 0, invalid = 0. */
-export type ScoreTier = "gold" | "silver" | "bronze" | "miss" | "invalid";
+/** valid = 10, duplicate = 5, miss = 0, invalid = 0. */
+export type ScoreTier = "valid" | "duplicate" | "miss" | "invalid";
 
 /**
  * match      - found in the local dictionary
- * verified   - rare, uncommon word confirmed by the server check (gold)
- * confirmed  - everyday word confirmed by the server check (silver)
+ * verified   - confirmed by the server check
  * rejected   - checked by the API and not a valid word for the category
  * unverified - not in the dictionary and the check was unavailable
  * too-short  - fewer than two letters, so it can never be a word
@@ -19,7 +18,6 @@ export type ScoreTier = "gold" | "silver" | "bronze" | "miss" | "invalid";
 export type ScoreReason =
   | "match"
   | "verified"
-  | "confirmed"
   | "rejected"
   | "unverified"
   | "duplicate"
@@ -30,8 +28,6 @@ export type ScoreReason =
 /** A server verdict for an answer the local dictionary does not know. */
 export type VerificationVerdict = {
   valid: boolean;
-  /** Only a genuinely uncommon or creative word is rare; those go gold. */
-  rare: boolean;
 };
 
 export type ScoredAnswer = {
@@ -62,6 +58,8 @@ export type DailySession = {
   answers: Record<string, string>;
   /** Frozen at finish time so later dictionary edits cannot change a score. */
   results: ScoredAnswer[] | null;
+  /** 0, 5 or 10 — the 6/6 speed bonus. */
+  speedBonus: number | null;
   totalScore: number | null;
 };
 

@@ -1,4 +1,4 @@
-import { DAILY_CATEGORIES, POINTS } from "./constants";
+import { DAILY_CATEGORIES, POINTS, SPEED_BONUS } from "./constants";
 import { formatStopwatch } from "./daily";
 import { isDictionaryWord } from "./dictionary";
 import { getStartingLetter, normalizeAnswer } from "./normalize";
@@ -18,17 +18,15 @@ export const TIER_META: Record<
   ScoreTier,
   { label: string; points: number; emoji: string }
 > = {
-  gold: { label: "Златен", points: POINTS.gold, emoji: "🟨" },
-  silver: { label: "Сребрен", points: POINTS.silver, emoji: "⬜" },
-  bronze: { label: "Бронзен", points: POINTS.bronze, emoji: "🟫" },
+  valid: { label: "Точен", points: POINTS.valid, emoji: "🟩" },
+  duplicate: { label: "Повторен", points: POINTS.duplicate, emoji: "🟫" },
   miss: { label: "Неточно", points: POINTS.miss, emoji: "⬛" },
   invalid: { label: "Невалидно", points: POINTS.miss, emoji: "⬛" },
 };
 
 export const REASON_LABELS: Record<ScoreReason, string> = {
   match: "Најдено во речникот",
-  verified: "Потврдено од проверката — редок збор",
-  confirmed: "Потврдено од проверката — стандарден збор",
+  verified: "Потврдено од проверката",
   rejected: "Не е потврдено како валиден збор за категоријата",
   unverified: "Не е во речникот и проверката не беше достапна",
   duplicate: "Истиот збор е употребен во друга категорија",
@@ -44,15 +42,14 @@ export const REASON_LABELS: Record<ScoreReason, string> = {
  * rejected before any point can be awarded, and only a word the dictionary
  * knows (or the server later confirms) is eligible for points.
  *
- * 10 silver - starts with the daily letter and is a common dictionary word
- *  5 bronze - a *valid* repeat of a word already used in another category
- *  0 miss   - empty, wrong starting letter, or unknown and awaiting the
- *             server-side check (reason "unverified", needsVerification)
+ * 10 valid   - starts with the daily letter and is a valid word
+ *  0 miss    - empty, wrong starting letter, or unknown and awaiting the
+ *              server-side check (reason "unverified", needsVerification)
  *  0 invalid - fewer than two letters, so it can never score
  *
- * Gold (15) is reserved for rare words that the API confirms, so players are
- * never rewarded for typing something the dictionary does not know.
- * A duplicate is only downgraded to bronze once the word is confirmed valid.
+ * Duplicates are only annotated here (`isDuplicate`); their points are settled
+ * by `applyDuplicates` once every answer has a verdict, so a rejected twin
+ * never costs a valid answer its 10.
  */
 export function scoreAnswers(
   answers: Record<string, string>,
@@ -110,16 +107,8 @@ export function scoreAnswers(
       };
     }
 
-    // A dictionary hit is a validated word; a repeat is only then downgraded.
     if (isDictionaryWord(category.id, normalized)) {
-      return isDuplicate
-        ? {
-            ...base,
-            tier: "bronze" as const,
-            points: POINTS.bronze,
-            reason: "duplicate" as const,
-          }
-        : { ...base, tier: "silver" as const, points: POINTS.silver, reason: "match" as const };
+      return { ...base, tier: "valid" as const, points: POINTS.valid, reason: "match" as const, isDuplicate: false };
     }
 
     // Not known locally: it stays at zero until the server confirms it.
@@ -138,23 +127,51 @@ export function hasPendingVerification(answers: readonly ScoredAnswer[]): boolea
 }
 
 /**
+ * Duplicate pass, run once every answer is either confirmed or rejected.
+ *
+ * Walking the categories in order, the first valid use of a word keeps its 10
+ * points and each later valid use drops to 5. Validity is read from the tier,
+ * not from the current score, so the pass is idempotent and a rejected twin
+ * always gives the points back to the answer that actually earned them.
+ */
+export function applyDuplicates(answers: readonly ScoredAnswer[]): ScoredAnswer[] {
+  const seen = new Set<string>();
+
+  return answers.map((answer) => {
+    if (answer.tier !== "valid" && answer.tier !== "duplicate") return answer;
+
+    if (seen.has(answer.normalized)) {
+      return {
+        ...answer,
+        tier: "duplicate" as const,
+        points: POINTS.duplicate,
+        isDuplicate: true,
+      };
+    }
+
+    seen.add(answer.normalized);
+    return {
+      ...answer,
+      tier: "valid" as const,
+      points: POINTS.valid,
+      isDuplicate: false,
+    };
+  });
+}
+
+/**
  * Second pass: fold in the server verdicts.
  *
- * A word the API confirms is only as good as one the dictionary knows, unless
- * it is genuinely uncommon:
- *
- * valid && rare      - an original, uncommon word: gold, 15
- * valid && !rare     - an everyday word: silver, 10 (same as a dictionary hit)
- * valid + duplicate  - bronze, 5, however rare the word is
- * !valid             - gibberish or wrong category: 0, "rejected"
- * missing            - the check failed or timed out: 0, "unverified", so the
- *                      results screen still renders cleanly
+ * valid   - confirmed by the check: 10, same as a dictionary hit
+ * !valid  - gibberish or wrong category: 0, "rejected"
+ * missing - the check failed or timed out: 0, "unverified", so the results
+ *           screen still renders cleanly
  */
 export function applyVerification(
   answers: readonly ScoredAnswer[],
   verdicts: ReadonlyMap<string, VerificationVerdict> | null,
 ): ScoredAnswer[] {
-  return answers.map((answer) => {
+  const verdicted = answers.map((answer) => {
     if (!answer.needsVerification) return answer;
 
     const verdict = verdicts?.get(answer.categoryId);
@@ -169,40 +186,43 @@ export function applyVerification(
       };
     }
 
-    // Confirmed valid, so a repeat only earns the duplicate score.
-    if (answer.isDuplicate) {
-      return {
-        ...answer,
-        tier: "bronze" as const,
-        points: POINTS.bronze,
-        reason: "duplicate" as const,
-        needsVerification: false,
-      };
-    }
-
-    if (verdict.rare) {
-      return {
-        ...answer,
-        tier: "gold" as const,
-        points: POINTS.gold,
-        reason: "verified" as const,
-        needsVerification: false,
-      };
-    }
-
-    // Standard, everyday word: the same 10 a dictionary hit earns.
     return {
       ...answer,
-      tier: "silver" as const,
-      points: POINTS.silver,
-      reason: "confirmed" as const,
+      tier: "valid" as const,
+      points: POINTS.valid,
+      reason: "verified" as const,
       needsVerification: false,
     };
   });
+
+  return applyDuplicates(verdicted);
 }
 
 export function sumPoints(answers: readonly ScoredAnswer[]): number {
   return answers.reduce((total, answer) => total + answer.points, 0);
+}
+
+/**
+ * The 6/6 speed bonus: every category must have scored, then the clock decides
+ * between 10 (under a minute) and 5 (under a minute and a half).
+ */
+export function computeSpeedBonus(
+  answers: readonly ScoredAnswer[],
+  elapsedMs: number,
+): number {
+  const allScored =
+    answers.length === DAILY_CATEGORIES.length && answers.every((answer) => answer.points > 0);
+  if (!allScored) return 0;
+
+  const elapsed = Math.max(0, elapsedMs);
+  if (elapsed < SPEED_BONUS.fastMs) return SPEED_BONUS.fast;
+  if (elapsed < SPEED_BONUS.mediumMs) return SPEED_BONUS.medium;
+  return 0;
+}
+
+/** Category points plus the speed bonus; 70 is the perfect round. */
+export function totalWithBonus(answers: readonly ScoredAnswer[], speedBonus: number): number {
+  return sumPoints(answers) + Math.max(0, speedBonus);
 }
 
 /** Spoiler-free summary for the clipboard, with the daily rank when known. */
@@ -212,11 +232,13 @@ export function buildShareText(options: {
   elapsedMs: number;
   answers: readonly ScoredAnswer[];
   rank?: number | null;
+  speedBonus?: number;
 }): string {
   const squares = options.answers.map((answer) => TIER_META[answer.tier].emoji).join("");
+  const bonus = options.speedBonus ? ` · ⚡ +${options.speedBonus}` : "";
   const rank = options.rank != null ? ` | #${options.rank} денес` : "";
   return [
-    `Брза географија #${options.dayNumber} — ${options.totalScore} поени (${formatStopwatch(options.elapsedMs)})${rank}`,
+    `Брза географија #${options.dayNumber} — ${options.totalScore} поени (${formatStopwatch(options.elapsedMs)})${bonus}${rank}`,
     squares,
   ].join("\n");
 }

@@ -18,15 +18,16 @@ create table if not exists public.daily_submissions (
   nickname text not null default 'Играч',
   score integer not null default 0,
   elapsed_seconds integer not null default 0,
-  -- category id -> normalized word, only for answers that scored.
+  -- category id -> normalized word for scored answers; rejected answers are
+  -- kept for inspection under the category name, e.g. "Град": "Шкот (неточно)".
   answers jsonb not null default '{}'::jsonb,
   created_at timestamptz not null default now(),
 
   constraint daily_submissions_date_key_player_id_key unique (date_key, player_id),
   constraint daily_submissions_nickname_length check (char_length(nickname) between 1 and 20),
   constraint daily_submissions_player_id_length check (char_length(player_id) between 8 and 64),
-  -- 6 categories × 15 gold points is the highest possible score.
-  constraint daily_submissions_score_range check (score between 0 and 90),
+  -- 6 categories × 10 points + a 10-point 6/6 speed bonus is 70.
+  constraint daily_submissions_score_range check (score between 0 and 70),
   -- The stopwatch counts up with no time limit; the client caps it at 999 s.
   constraint daily_submissions_elapsed_range check (elapsed_seconds between 0 and 999)
 );

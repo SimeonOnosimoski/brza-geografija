@@ -2,8 +2,8 @@ import { STORAGE_KEY } from "./constants";
 import { getSkopjeDateKey } from "./daily";
 import type { DailySession } from "./types";
 
-/** v2 adds the server-verified score sheet (gold for rare confirmed words). */
-const VERSION = 2;
+/** v3 replaces the gold/silver tiers with flat scoring plus the 6/6 bonus. */
+const VERSION = 3;
 
 type StoredSession = {
   version: number;

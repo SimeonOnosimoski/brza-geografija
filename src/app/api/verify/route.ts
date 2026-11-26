@@ -69,21 +69,29 @@ const CATEGORY_KEYWORDS: Record<string, readonly string[]> = {
 };
 
 type Entry = { category: string; answer: string };
-/** `rare` is only true for genuinely uncommon or creative answers (gold). */
-type Verdict = { category: string; valid: boolean; rare: boolean };
+type Verdict = { category: string; valid: boolean };
 
+/**
+ * The category definitions below are deliberately generous and explicit.
+ * Players were losing points for real animals (“страчка”, “сом”) and real
+ * plants (“слива”, “спанаќ”) because the model read the category too narrowly,
+ * so each definition names what counts instead of leaving it to intuition.
+ */
 const SYSTEM_PROMPT = [
-  "Ти си строг проверувач на одговори за македонската игра „Брза географија“.",
-  "Прифаќаш само вистински македонски зборови или воспоставени називи што точно припаѓаат на дадената категорија и започнуваат со дадената буква.",
-  "Правила:",
-  "1. Прифаќаш само именки во ЕДНИНА или сопствени имиња. Множината е невалидна: „Мечка“ е валидна, „Мечки“ не е; „Река“ е валидна, „Реки“ не е.",
-  "2. Одговорот мора да биде еден збор или едно сопствено име. Одбиваш придавки, глаголи, изрази од повеќе зборови и случајни фрази.",
+  "Ти си проверувач на одговори за македонската игра „Брза географија“.",
+  "Прифаќаш секој вистински македонски збор или воспоставен назив што точно припаѓа на дадената категорија и започнува со дадената буква.",
+  "Општи правила:",
+  "1. Прифаќаш именки во ЕДНИНА или сопствени имиња. Множината е невалидна: „Мечка“ е валидна, „Мечки“ не е; „Река“ е валидна, „Реки“ не е.",
+  "2. Одговорот треба да биде еден збор или едно сопствено име. Одбиваш придавки, глаголи, изрази од повеќе зборови и случајни фрази.",
   "3. Одбиваш збор што припаѓа на друга категорија, дури и кога е вистински македонски збор.",
-  "4. Одбиваш бесмислени зборови, печатни грешки и зборови што не започнуваат со буквата.",
-  "5. Прифаќаш стандардни македонски имиња и добро познати географски објекти, вклучително и редок но вистински избор.",
-  "6. За секој прифатен одговор одредуваш дали е редок (rare: true) или стандарден (rare: false).",
-  "7. Стандардни (rare: false) се секојдневните, добро познати одговори што секој ги знае: држави, градови, реки, планини, обични животни и растенија — на пример „Шкотска“, „Шведска“, „Вардар“, „Шар Планина“, „Мечка“, „Роза“.",
-  "8. Редок (rare: true) е само навистина необичен, малку познат или креативен валиден одговор — и македонски и странски. Ако не си сигурен, стави rare: false.",
+  "4. Одбиваш само бесмислени зборови, печатни грешки и зборови што не започнуваат со буквата.",
+  "5. Ако одговорот е вистински збор за категоријата, сметај го за валиден дури и кога е редок, странски или необичен. Не го казнувај играчот за оригиналност.",
+  "ЖИВОТНО: прифаќаш СЕКОЈ член на животинското царство — цицачи, птици (на пример „страчка“, „славеј“, „штрк“, „орел“, „врапче“, „гулаб“), риби („сом“, „пастрмка“, „шаран“, „штука“, „крап“), инсекти („скакулец“, „стршлен“, „пчела“, „мравка“, „мува“, „пеперутка“), влекачи, водоземци („смок“, „жаба“, „гуштер“, „желка“), мекотели, ракови, пајаци и црви. Ако суштеството е животно, одговорот е валиден.",
+  "РАСТЕНИЕ: прифаќаш дрвја, цвеќиња, билки, зачини, овошје, зеленчук и житарици (на пример „слива“, „спанаќ“, „сончоглед“, „смрека“, „шафран“, „јаболко“, „кромид“, „домат“, „пиперка“). Ако е растение, дел од растение или растителен производ што се нарекува растение, одговорот е валиден.",
+  "ДРЖАВА: прифаќаш и стандардно/кратко и официјално име — „Македонија“ и „Северна Македонија“, „Британија“ и „Велика Британија“, „Америка“ и „Соединети Американски Држави“, „Холандија“ и „Нидерландија“. Прифаќаш и држави што не се членки на ОН кога се вистински територии со име.",
+  "ГРАД: прифаќаш секое населено место, и македонско и странско, со краткото или целото име („Скопје“, „Њу Јорк“, „Мексико Сити“).",
+  "РЕКА: прифаќаш реки, притоки и канали со краткото или целото име („Вардар“, „Голема Морава“, „Рио Гранде“).",
+  "ПЛАНИНА: прифаќаш планини, планински масиви и нивни врвови, и со краткото и со целото име — „Шара“ и „Шар Планина“, „Пелистер“ и „Баба“, „Кораб“ и „Кораб Планина“. Прифаќаш и познат врв кога е очигледно дел од планината.",
   "Одговараш ИСКЛУЧИВО со валиден JSON, без објаснување и без Markdown.",
 ].join(" ");
 
@@ -126,15 +134,10 @@ function readVerdicts(content: string): Verdict[] | null {
     const verdicts: Verdict[] = [];
     for (const value of parsed.results) {
       if (!value || typeof value !== "object") continue;
-      const { category, valid, rare } = value as {
-        category?: unknown;
-        valid?: unknown;
-        rare?: unknown;
-      };
+      const { category, valid } = value as { category?: unknown; valid?: unknown };
       if (typeof category !== "string" || typeof valid !== "boolean") continue;
       if (!(category in CATEGORY_NAMES)) continue;
-      // Rarity is advisory: only an explicit `true` on a valid answer is rare.
-      verdicts.push({ category, valid, rare: valid && rare === true });
+      verdicts.push({ category, valid });
     }
 
     return verdicts.length > 0 ? verdicts : null;
@@ -156,12 +159,13 @@ async function groqVerdicts(letter: string, entries: Entry[]): Promise<Verdict[]
     "Провери ги следниве одговори (JSON):",
     JSON.stringify(entries),
     "За секој одговор одлучи дали е вистински македонски збор или назив што припаѓа на наведената категорија и започнува со буквата.",
-    "Строго: прифати само именка во еднина или сопствено име; одбиј множина („Мечки“), придавки и изрази од повеќе зборови.",
-    "За секој валиден одговор постави rare: true само ако е навистина необичен, малку познат или креативен избор. Секојдневните одговори („Шкотска“, „Шведска“, „Вардар“, „Шар Планина“, обични животни и растенија) се rare: false.",
+    "Строго: прифати именка во еднина или сопствено име; одбиј множина („Мечки“), придавки и изрази од повеќе зборови.",
+    "Прифати ги сите членови на животинското царство (птици, риби, инсекти, влекачи, водоземци, мекотели, ракови) и сите растенија (дрвја, цвеќиња, билки, зачини, овошје, зеленчук, житарици).",
+    "За географија прифати и кратко/разговорно и официјално име: „Шара“ и „Шар Планина“, „Пелистер“ и „Баба“, „Македонија“ и „Северна Македонија“.",
     `Категории: ${Object.entries(CATEGORY_NAMES)
       .map(([id, name]) => `${id} = ${name}`)
       .join(", ")}.`,
-    'Одговори со JSON во формат: {"results":[{"category":"drzava","valid":true,"rare":false,"reason":"кратко"}]}',
+    'Одговори со JSON во формат: {"results":[{"category":"drzava","valid":true}]}',
   ].join("\n");
 
   const controller = new AbortController();
@@ -362,8 +366,7 @@ async function wikiVerdict(entry: Entry, timeoutMs: number): Promise<boolean | n
     const extract = typeof page.extract === "string" ? page.extract.trim() : "";
     if (!extract) return null;
 
-    // Rarity stays out of the Wikipedia path: an article confirms that a term
-    // exists, not that it is uncommon, so it earns the standard 10.
+    // An article confirms that a term exists and what it is.
     const valid = confirmsCategory(extract, entry.category);
     rememberVerdict(key, valid);
     return valid;
@@ -381,8 +384,7 @@ async function wikiVerdicts(entries: Entry[], timeoutMs: number): Promise<Verdic
   // row still finish well inside the route's budget.
   for (const entry of entries) {
     const valid = await wikiVerdict(entry, timeoutMs);
-    // Wikipedia confirms existence, not rarity, so these never go gold.
-    if (valid !== null) verdicts.push({ category: entry.category, valid, rare: false });
+    if (valid !== null) verdicts.push({ category: entry.category, valid });
   }
 
   return verdicts;
@@ -411,14 +413,14 @@ export async function POST(request: Request) {
   }
 
   const startedAt = Date.now();
-  const results = new Map<string, { valid: boolean; rare: boolean }>();
+  const results = new Map<string, { valid: boolean }>();
 
   const llmVerdicts = await groqVerdicts(letter, entries);
   if (llmVerdicts) {
     const asked = new Set(entries.map((entry) => entry.category));
     for (const verdict of llmVerdicts) {
       if (asked.has(verdict.category)) {
-        results.set(verdict.category, { valid: verdict.valid, rare: verdict.rare });
+        results.set(verdict.category, { valid: verdict.valid });
       }
     }
   }
@@ -429,7 +431,7 @@ export async function POST(request: Request) {
     const budget = Math.max(500, Math.min(WIKI_TIMEOUT_MS, TOTAL_TIMEOUT_MS - (Date.now() - startedAt)));
     for (const verdict of await wikiVerdicts(remaining, budget)) {
       if (!results.has(verdict.category)) {
-        results.set(verdict.category, { valid: verdict.valid, rare: verdict.rare });
+        results.set(verdict.category, { valid: verdict.valid });
       }
     }
   }
@@ -446,7 +448,6 @@ export async function POST(request: Request) {
       results: Array.from(results, ([category, verdict]) => ({
         category,
         valid: verdict.valid,
-        rare: verdict.rare,
       })),
     },
     { status: 200 },

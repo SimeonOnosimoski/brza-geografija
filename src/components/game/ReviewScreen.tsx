@@ -5,7 +5,7 @@ import { DAILY_CATEGORIES, POINTS } from "@/lib/game/constants";
 import { formatDayLabel, formatStopwatch } from "@/lib/game/daily";
 import { getElapsedMs } from "@/lib/game/dailyGame";
 import { buildRankLine, countWordUses } from "@/lib/game/leaderboard";
-import { buildShareText, scoreAnswers, sumPoints } from "@/lib/game/scoring";
+import { buildShareText, scoreAnswers, totalWithBonus } from "@/lib/game/scoring";
 import type { DailySession, SubmissionStatus } from "@/lib/game/types";
 import { DailyLeaderboard } from "./DailyLeaderboard";
 import { LetterTile } from "./LetterTile";
@@ -23,7 +23,8 @@ const MIN_PLAYERS_FOR_RARITY = 5;
 
 export function ReviewScreen({ session, submission }: ReviewScreenProps) {
   const results = session.results ?? scoreAnswers(session.answers, session.letter, DAILY_CATEGORIES);
-  const totalScore = session.totalScore ?? sumPoints(results);
+  const speedBonus = session.speedBonus ?? 0;
+  const totalScore = session.totalScore ?? totalWithBonus(results, speedBonus);
   const elapsedMs = getElapsedMs(session);
 
   const { status, data } = useLeaderboard(session.dateKey, submission);
@@ -35,6 +36,7 @@ export function ReviewScreen({ session, submission }: ReviewScreenProps) {
     elapsedMs,
     answers: results,
     rank: data?.playerRank ?? null,
+    speedBonus,
   });
 
   const rarityFor = (categoryId: string, normalized: string, scored: boolean) => {
@@ -76,11 +78,19 @@ export function ReviewScreen({ session, submission }: ReviewScreenProps) {
           </div>
         </div>
 
-        {rankLine ? (
-          <p className="mt-3 inline-flex rounded-full bg-paper/10 px-3 py-1.5 text-[11px] font-semibold text-paper">
-            {rankLine}
-          </p>
-        ) : null}
+        <div className="mt-3 flex flex-wrap items-center gap-1.5">
+          {speedBonus > 0 ? (
+            <p className="inline-flex items-center gap-1 rounded-full bg-accent px-3 py-1.5 text-[11px] font-bold text-white">
+              <span aria-hidden="true">⚡</span>
+              Бонус 6/6: +{speedBonus}
+            </p>
+          ) : null}
+          {rankLine ? (
+            <p className="inline-flex rounded-full bg-paper/10 px-3 py-1.5 text-[11px] font-semibold text-paper">
+              {rankLine}
+            </p>
+          ) : null}
+        </div>
 
         <p className="mt-3 text-[11px] leading-relaxed text-paper/55">
           Обидот за денес е завршен. Нова буква и нови одговори на полноќ.
@@ -96,7 +106,7 @@ export function ReviewScreen({ session, submission }: ReviewScreenProps) {
             rarity={rarityFor(
               answer.categoryId,
               answer.normalized,
-              answer.tier === "gold" || answer.tier === "silver" || answer.tier === "bronze",
+              answer.tier === "valid" || answer.tier === "duplicate",
             )}
           />
         ))}
@@ -110,25 +120,21 @@ export function ReviewScreen({ session, submission }: ReviewScreenProps) {
         </h2>
         <ul className="mt-2 grid grid-cols-2 gap-1.5 text-[11px] leading-relaxed text-ink-soft">
           <li>
-            <span aria-hidden="true">🟨</span> Златен {POINTS.gold} — оригинален, редок збор
+            <span aria-hidden="true">🟩</span> Точен {POINTS.valid} — валиден одговор
           </li>
           <li>
-            <span aria-hidden="true">⬜</span> Сребрен {POINTS.silver} — точен, стандарден збор
+            <span aria-hidden="true">🟫</span> Повторен {POINTS.duplicate} — ист збор во две категории
           </li>
           <li>
-            <span aria-hidden="true">🟫</span> Бронзен {POINTS.bronze} — повторен збор
+            <span aria-hidden="true">⬛</span> Неточно {POINTS.miss} — невалиден или празен одговор
           </li>
           <li>
-            <span aria-hidden="true">⬛</span> Неточно {POINTS.miss}
-          </li>
-          <li>
-            <span aria-hidden="true">⬛</span> Прекратко {POINTS.miss} — под 2 букви
+            <span aria-hidden="true">⚡</span> Бонус 6/6 — +10 под 01:00, +5 под 01:30
           </li>
         </ul>
         <p className="mt-2 text-[10px] leading-relaxed text-ink-soft/80">
-          Сребрен е секој точен стандарден збор — од речникот или потврден од проверката.
-          Златен е само оригинален, редок избор што проверката го потврдила; ако таа не е
-          достапна, редок збор останува без поени.
+          Секој точен одговор носи 10 поени, без разлика дали е од речникот или потврден од
+          проверката. Бонусот се добива само кога сите шест категории се точни.
         </p>
       </section>
 

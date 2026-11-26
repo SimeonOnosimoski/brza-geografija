@@ -119,10 +119,11 @@ export function DailyIntroScreen({ onStart }: DailyIntroScreenProps) {
       <section className="mt-4 rounded-2xl border border-line bg-surface p-4">
         <h2 className="text-sm font-bold">Како се игра</h2>
         <ul className="mt-2 space-y-1.5 text-sm leading-relaxed text-ink-soft">
-          <li>Една буква, шест категории и стоперка што брои нагоре.</li>
+          <li>Една буква, шест категории и стоперка.</li>
           <li>Нема временско ограничување — играш додека не притиснеш „Завршив“.</li>
           <li>Буквата се открива дури кога ќе го започнеш предизвикот.</li>
           <li>Секој одговор мора да започнува со таа буква.</li>
+          <li>Точен одговор носи 10 поени; за 6/6 под 01:00 има уште +10 бонус.</li>
           <li>Еден обид дневно — нов предизвик на полноќ.</li>
         </ul>
         <div className="mt-4 flex flex-wrap gap-1.5">
@@ -170,21 +171,22 @@ export function DailyIntroScreen({ onStart }: DailyIntroScreenProps) {
         <h2 className="text-[10px] font-bold tracking-[0.14em] text-paper/60 uppercase">Поени</h2>
         <ul className="mt-2 grid grid-cols-2 gap-2 text-xs">
           <li>
-            <span aria-hidden="true">🟨</span> Златен · {POINTS.gold}
+            <span aria-hidden="true">🟩</span> Точен · {POINTS.valid}
           </li>
           <li>
-            <span aria-hidden="true">⬜</span> Сребрен · {POINTS.silver}
-          </li>
-          <li>
-            <span aria-hidden="true">🟫</span> Бронзен · {POINTS.bronze}
+            <span aria-hidden="true">🟫</span> Повторен · {POINTS.duplicate}
           </li>
           <li>
             <span aria-hidden="true">⬛</span> Неточно · {POINTS.miss}
           </li>
+          <li>
+            <span aria-hidden="true">⚡</span> Бонус 6/6 · +10
+          </li>
         </ul>
         <p className="mt-2 text-[10px] leading-relaxed text-paper/55">
-          Златен: оригинален, редок збор потврден од проверката. Сребрен: точен,
-          стандарден збор — од речникот или потврден од проверката.
+          Секој точен одговор носи 10 поени — од речникот или потврден од проверката.
+          Истиот збор во две категории носи 5. Ако сите шест се точни: +10 под 01:00,
+          +5 под 01:30.
         </p>
       </section>
 

@@ -37,16 +37,28 @@ type SubmissionRow = {
   answers: Record<string, string> | null;
 };
 
-/** Only answers that actually scored as valid words, keyed by category. */
-function validAnswers(session: DailySession): Record<string, string> {
+/**
+ * The `answers` payload sent with a result.
+ *
+ * Scored answers stay keyed by category id (normalized word), so the
+ * leaderboard and the rarity count keep working. Every non-empty rejected or
+ * malformed answer is added under the category's display name with a
+ * „(неточно)“ marker: display names never collide with the ids, and the rows
+ * stay readable in the Supabase Table Editor.
+ */
+function submissionAnswers(session: DailySession): Record<string, string> {
   const answers: Record<string, string> = {};
+
   for (const result of session.results ?? []) {
-    if (result.tier !== "gold" && result.tier !== "silver" && result.tier !== "bronze") {
+    if (result.tier === "valid" || result.tier === "duplicate") {
+      if (result.normalized) answers[result.categoryId] = result.normalized;
       continue;
     }
-    if (!result.normalized) continue;
-    answers[result.categoryId] = result.normalized;
+
+    const text = result.text.trim();
+    if (text) answers[result.categoryName] = `${text} (неточно)`;
   }
+
   return answers;
 }
 
@@ -76,7 +88,7 @@ export async function submitDailyResult(session: DailySession): Promise<Submissi
       nickname: profile.nickname,
       score: session.totalScore ?? 0,
       elapsed_seconds: elapsedSeconds,
-      answers: validAnswers(session),
+      answers: submissionAnswers(session),
     }),
   );
 

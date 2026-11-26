@@ -13,12 +13,12 @@ export type VerificationEntry = {
 
 type VerifyResponse = {
   status?: string;
-  results?: Array<{ category?: string; valid?: boolean; rare?: boolean }>;
+  results?: Array<{ category?: string; valid?: boolean }>;
 };
 
 /**
  * Ask the server to verify answers that are not in the local dictionary.
- * Returns a categoryId -> { valid, rare } map, or null when the check is
+ * Returns a categoryId -> { valid } map, or null when the check is
  * unavailable (no API key, timeout, network or malformed response). Never
  * throws: the results screen must always render.
  */
@@ -47,8 +47,7 @@ export async function requestVerification(
     const verdicts = new Map<string, VerificationVerdict>();
     for (const result of data.results) {
       if (typeof result?.category !== "string" || typeof result.valid !== "boolean") continue;
-      // No rarity unless the server explicitly says so: standard words earn 10.
-      verdicts.set(result.category, { valid: result.valid, rare: result.rare === true });
+      verdicts.set(result.category, { valid: result.valid });
     }
 
     return verdicts.size > 0 ? verdicts : null;
