@@ -68,6 +68,14 @@ function isChecked(answer: StoredAnswer | null): boolean {
   return answer?.valid === true || answer?.valid === false;
 }
 
+/**
+ * The „Одобри“ votes for one exact answer: `(player, category)` decides the
+ * cell, so a vote on „Град“ never lifts the same player's „Река“.
+ */
+export function votesFor(submission: MpSubmission | null, slot: number): string[] {
+  return submission?.approvals?.[String(slot)] ?? [];
+}
+
 /** Only a real word that starts with the round letter can be voted in. */
 export function isApprovable(answer: StoredAnswer | null, letter: string): boolean {
   if (!answer) return false;
@@ -119,7 +127,7 @@ export function scoreRound(options: {
 
     return room.categories.map((category) => {
       const answer = submission?.answers[String(category.slot)] ?? null;
-      const approvals = submission?.approvals ?? [];
+      const approvals = votesFor(submission, category.slot);
       const approved =
         needed > 0 && approvals.length >= needed && isApprovable(answer, letter) && answer?.valid !== true;
       const normalized = answer?.normalized || normalizeAnswer(answer?.text ?? "");
@@ -162,7 +170,7 @@ export function scoreRound(options: {
 
     for (const cell of row) {
       const { category, answer } = cell;
-      const approvals = cell.submission?.approvals ?? [];
+      const approvals = votesFor(cell.submission, category.slot);
 
       if (answer && !isChecked(answer)) pending = true;
 

@@ -26,9 +26,16 @@ const GROQ_MODEL = process.env.GROQ_MODEL?.trim() || "openai/gpt-oss-120b";
 /** Budget for the LLM; the Wikipedia fallback needs room after it. */
 const GROQ_TIMEOUT_MS = 3500;
 
-const WIKI_ENDPOINT = "https://mk.wikipedia.org/w/api.php";
-/** REST summary endpoint: one page's description and intro by exact title. */
-const WIKI_SUMMARY_ENDPOINT = "https://mk.wikipedia.org/api/rest_v1/page/summary/";
+/**
+ * Macedonian Wikipedia is the reference, but Balkan place names are often
+ * written there differently than a player writes them („Госпич“ vs
+ * „Госпиќ“), so the Serbian and Croatian wikis are consulted too.
+ */
+const WIKI_HOSTS = [
+  "https://mk.wikipedia.org",
+  "https://sr.wikipedia.org",
+  "https://hr.wikipedia.org",
+] as const;
 const WIKI_TIMEOUT_MS = 3000;
 /** Wikimedia expects a descriptive User-Agent. */
 const WIKI_USER_AGENT = "BrzaGeografija/1.0 (free daily word game; answer verification)";
@@ -74,6 +81,47 @@ function normalizeCategory(raw: string): string | null {
 /** Case- and spacing-insensitive key, so the model's echo still matches. */
 function categoryKey(value: string): string {
   return value.normalize("NFC").replace(/\s+/g, " ").trim().toLowerCase();
+}
+
+/**
+ * The same name can be written with ч/ќ, џ/ѓ, љ/лј or њ/нј — „Госпиќ“ and
+ * „Госпич“, „Ѓаковица“ and „Ђаковица“, „Пеќ“ and „Печ“. A single swapped
+ * spelling is generated per rule, plus one with every swap applied.
+ */
+function spellingVariants(term: string): string[] {
+  const swaps: ReadonlyArray<readonly [RegExp, string]> = [
+    [/ч/gu, "ќ"],
+    [/ќ/gu, "ч"],
+    [/џ/gu, "ѓ"],
+    [/ѓ/gu, "џ"],
+    [/љ/gu, "лј"],
+    [/лј/gu, "љ"],
+    [/њ/gu, "нј"],
+    [/нј/gu, "њ"],
+  ];
+
+  const seen = new Set([normalizeTerm(term)]);
+  const variants: string[] = [];
+
+  const add = (candidate: string) => {
+    if (candidate === term) return;
+    const key = normalizeTerm(candidate.trim());
+    if (!key || seen.has(key)) return;
+    seen.add(key);
+    variants.push(candidate.trim());
+  };
+
+  for (const [pattern, replacement] of swaps) add(term.replace(pattern, replacement));
+
+  add(
+    term
+      .replace(/ч/gu, "ќ")
+      .replace(/џ/gu, "ѓ")
+      .replace(/љ/gu, "лј")
+      .replace(/њ/gu, "нј"),
+  );
+
+  return variants.slice(0, 3);
 }
 
 /**
@@ -267,7 +315,9 @@ const SYSTEM_PROMPT = [
   "3. Придавки, глаголи, прилози, изрази од повеќе зборови, случајни фрази, бесмислени зборови, печатни грешки и сè што не започнува со буквата.",
   "4. Вистински македонски збор сместен во погрешна категорија („Вардар“ за „Држава“ е невалиден).",
   "5. Множина: прифаќаш именка во ЕДНИНА или сопствено име. „Мечка“ е валидна, „Мечки“ не е; „Река“ е валидна, „Реки“ не е.",
-  "6. Ако не можеш да потврдиш дека поимот постои и и припаѓа на категоријата, врати false — подобро е играчот да го одобри собата отколку лажен позитив.",
+  "6. Ако поимот е измислен, бесмислен или очигледно не постои, врати false. Но ако поимот е вистински и само не си сосема сигурен во точниот правопис, прифати го (види точка 7).",
+  "7. ВИСТИНСКИ ПОИМИ И ВАРИЈАНТИ НА ПИШУВАЊЕ: секој вистински град, село, река, планина, држава, остров, животно или растение — и македонски и странски, и голем и мал — е валиден одговор. Никогаш не го одбивај затоа што местото е мало, малку познато или не си слушнал за него; ако тоа е вистинско населено место или вистински вид, одговорот е valid: true.",
+  "7а. Истиот поим смее да биде напишан со ч или ќ, со џ или ѓ, со љ или лј, со њ или нј: „Госпиќ“ и „Госпич“ (Gospić), „Пеќ“ и „Печ“ (Peć), „Ѓаковица“ и „Ђаковица“ (Đakovica), „Љубљана“ и „Лјубљана“, „Његотин“ и „Неготин“. Разликата во овие букви НИКОГАШ не е причина за false кога поимот е вистинско место, личност или вид. Прифаќаш и македонски, и српски, и хрватски, и босански облик на истото име („Ниш“, „Чачак“, „Книн“, „Шибеник“, „Карловац“, „Загреб“, „Сараево“, „Подгорица“, „Тирана“, „Солун“).",
   "ЖИВОТНО: прифаќаш СЕКОЈ член на животинското царство — цицачи, птици (на пример „страчка“, „славеј“, „штрк“, „орел“, „врапче“, „гулаб“), риби („сом“, „пастрмка“, „шаран“, „штука“, „крап“), инсекти („скакулец“, „стршлен“, „пчела“, „мравка“, „мува“, „пеперутка“), влекачи, водоземци („смок“, „жаба“, „гуштер“, „желка“), мекотели, ракови, пајаци и црви. Ако суштеството е животно, одговорот е валиден.",
   "РАСТЕНИЕ: прифаќаш дрвја, цвеќиња, билки, зачини, овошје, зеленчук и житарици (на пример „слива“, „спанаќ“, „сончоглед“, „смрека“, „шафран“, „јаболко“, „кромид“, „домат“, „пиперка“). Ако е растение, дел од растение или растителен производ што се нарекува растение, одговорот е валиден.",
   "ДРЖАВА: прифаќаш и стандардно/кратко и официјално име — „Македонија“ и „Северна Македонија“, „Британија“ и „Велика Британија“, „Америка“ и „Соединети Американски Држави“, „Холандија“ и „Нидерландија“. Прифаќаш и држави што не се членки на ОН кога се вистински територии со име.",
@@ -352,7 +402,9 @@ async function groqVerdicts(letter: string, entries: Entry[]): Promise<Verdict[]
     "Провери ги следниве одговори (JSON):",
     JSON.stringify(entries),
     "За секој одговор одлучи дали е вистински македонски збор или назив што припаѓа на наведената категорија и започнува со буквата.",
-    "Строго: прифати именка во еднина или конкретно сопствено име. Одбиј: множина („Мечки“), придавки, глаголи, изрази од повеќе зборови, самиот назив на категоријата и општи класни именки („храна“, „пијалак“, „птица“, „риба“, „дрво“, „овошје“, „актер“). Ако не си сигурен дека поимот е вистински и и припаѓа на категоријата, врати false.",
+    "Строго: прифати именка во еднина или конкретно сопствено име. Одбиј: множина („Мечки“), придавки, глаголи, изрази од повеќе зборови, самиот назив на категоријата и општи класни именки („храна“, „пијалак“, „птица“, „риба“, „дрво“, „овошје“, „актер“).",
+    "ВАЖНО: не одбивај вистински поим само затоа што е мал или помалку познат. Секој вистински град, село, река, планина, држава, животно и растение е валиден, вклучително мали балкански места („Госпич“, „Книн“, „Чачак“, „Ниш“, „Печ“, „Бихаќ“, „Требиње“).",
+    "Прифати варијанти на пишување со ч/ќ, џ/ѓ, љ/лј, њ/нј: „Госпиќ“ = „Госпич“, „Пеќ“ = „Печ“, „Ѓаковица“ = „Ђаковица“. Разликата во буквата не е причина за false кога поимот е вистински. Само измислен или бесмислен збор е false.",
     "Прифати ги сите членови на животинското царство (птици, риби, инсекти, влекачи, водоземци, мекотели, ракови) и сите растенија (дрвја, цвеќиња, билки, зачини, овошје, зеленчук, житарици).",
     "За географија прифати и кратко/разговорно и официјално име: „Шара“ и „Шар Планина“, „Пелистер“ и „Баба“, „Македонија“ и „Северна Македонија“.",
     "Ако категоријата не е еден од горенаведените идентификатори туку слободен македонски назив (на пример „Позната личност“, „Филм / Серија“, „Спорт / Клуб“, „Бренд“), процени дали одговорот очигледно припаѓа на таа категорија.",
@@ -516,8 +568,8 @@ function confirmsCategory(extract: string, category: string): boolean {
   return detectCategory(definitionText(extract)) === category;
 }
 
-function buildWikiUrl(term: string): string {
-  const url = new URL(WIKI_ENDPOINT);
+function searchUrl(host: string, term: string): string {
+  const url = new URL(`${host}/w/api.php`);
   url.searchParams.set("action", "query");
   url.searchParams.set("format", "json");
   url.searchParams.set("formatversion", "2");
@@ -530,6 +582,11 @@ function buildWikiUrl(term: string): string {
   url.searchParams.set("explaintext", "1");
   url.searchParams.set("redirects", "1");
   return url.toString();
+}
+
+/** One page's description and intro, by exact title. */
+function summaryUrl(host: string, term: string): string {
+  return `${host}/api/rest_v1/page/summary/${encodeURIComponent(term.replace(/ /g, "_"))}`;
 }
 
 /**
@@ -552,32 +609,24 @@ function rememberVerdict(key: string, valid: boolean): void {
 }
 
 /**
- * One lookup per answer: search returns the candidate pages together with
- * their intro summaries, so a single request decides the category.
+ * Search one wiki and decide from the intro summary of the best page.
  *
  * `true`  - an article about the term confirms the category
  * `false` - the search ran but no article backs the answer
  * `null`  - the lookup could not run (network, HTTP error or empty summary),
  *           e.g. Wikimedia's 429 when the anonymous request budget is spent
  */
-async function wikiVerdict(entry: Entry, timeoutMs: number): Promise<boolean | null> {
-  const key = cacheKey(entry);
-  const cached = wikiCache.get(key);
-  if (cached !== undefined) return cached;
-
-  // A custom category has no keyword list of its own, so the search API cannot
-  // prove the fit: the article's own summary has to.
-  if (!isClassicCategory(entry.category)) {
-    const custom = await customCategoryVerdict(entry, Math.min(timeoutMs, 2500));
-    if (custom !== null) rememberVerdict(key, custom);
-    return custom;
-  }
-
+async function searchVerdict(
+  host: string,
+  answer: string,
+  category: string,
+  timeoutMs: number,
+): Promise<boolean | null> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
-    const response = await fetch(buildWikiUrl(entry.answer), {
+    const response = await fetch(searchUrl(host, answer), {
       headers: {
         Accept: "application/json",
         "User-Agent": WIKI_USER_AGENT,
@@ -593,20 +642,60 @@ async function wikiVerdict(entry: Entry, timeoutMs: number): Promise<boolean | n
     // The search itself ran: no article means the answer is not a real term.
     if (!Array.isArray(pages) || pages.length === 0) return false;
 
-    const page = pickPage(pages, entry.answer);
+    const page = pickPage(pages, answer);
     if (!page) return false;
 
     const extract = typeof page.extract === "string" ? page.extract.trim() : "";
     if (!extract) return null;
 
-    const valid = confirmsCategory(extract, entry.category);
-    rememberVerdict(key, valid);
-    return valid;
+    return confirmsCategory(extract, category);
   } catch {
     return null;
   } finally {
     clearTimeout(timer);
   }
+}
+
+/**
+ * One lookup per answer: the Macedonian wiki first, then the spelling variants
+ * („Госпиќ“ → „Госпич“) and the Serbian wiki, which carries most Balkan place
+ * names. A wrong-looking ч/ќ must never turn a real town into a rejection.
+ */
+async function wikiVerdict(entry: Entry, timeoutMs: number): Promise<boolean | null> {
+  const key = cacheKey(entry);
+  const cached = wikiCache.get(key);
+  if (cached !== undefined) return cached;
+
+  // A custom category has no keyword list of its own, so the search API cannot
+  // prove the fit: the article's own summary has to.
+  if (!isClassicCategory(entry.category)) {
+    const custom = await customCategoryVerdict(entry, Math.min(timeoutMs, 2500));
+    if (custom !== null) rememberVerdict(key, custom);
+    return custom;
+  }
+
+  const perRequest = Math.max(700, Math.floor(timeoutMs / 2));
+  const attempts = [
+    { host: WIKI_HOSTS[0], term: entry.answer },
+    ...spellingVariants(entry.answer).map((term) => ({ host: WIKI_HOSTS[0], term })),
+    { host: WIKI_HOSTS[1], term: entry.answer },
+  ].slice(0, 3);
+
+  let failed = false;
+
+  for (const attempt of attempts) {
+    const verdict = await searchVerdict(attempt.host, attempt.term, entry.category, perRequest);
+    if (verdict === true) {
+      rememberVerdict(key, true);
+      return true;
+    }
+    if (verdict === null) failed = true;
+  }
+
+  // No article under any spelling is a rejection; a broken request is not.
+  if (failed) return null;
+  rememberVerdict(key, false);
+  return false;
 }
 
 /**
@@ -619,6 +708,36 @@ async function wikiVerdict(entry: Entry, timeoutMs: number): Promise<boolean | n
  *
  * `true` / `false` are verdicts; `null` means the lookup itself failed.
  */
+type SummaryLookup =
+  | { status: "found"; data: WikiSummary }
+  | { status: "missing" }
+  | { status: "error" };
+
+async function fetchSummary(
+  host: string,
+  term: string,
+  timeoutMs: number,
+): Promise<SummaryLookup> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    const response = await fetch(summaryUrl(host, term), {
+      headers: { Accept: "application/json", "User-Agent": WIKI_USER_AGENT },
+      signal: controller.signal,
+    });
+
+    if (response.status === 404) return { status: "missing" };
+    if (!response.ok) return { status: "error" };
+
+    return { status: "found", data: (await response.json()) as WikiSummary };
+  } catch {
+    return { status: "error" };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function customCategoryVerdict(
   entry: Entry,
   timeoutMs: number,
@@ -626,33 +745,49 @@ async function customCategoryVerdict(
   const keywords = contextKeywords(entry.category);
   if (!keywords) return false;
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-
-  try {
-    const response = await fetch(
-      `${WIKI_SUMMARY_ENDPOINT}${encodeURIComponent(entry.answer.replace(/ /g, "_"))}`,
-      {
-        headers: { Accept: "application/json", "User-Agent": WIKI_USER_AGENT },
-        signal: controller.signal,
-      },
-    );
-
-    if (response.status === 404) return false;
-    if (!response.ok) return null;
-
-    const data = (await response.json()) as WikiSummary;
-    if (data.type === "disambiguation") return false;
-
-    const summary = `${data.title ?? ""} ${data.description ?? ""} ${data.extract ?? ""}`.trim();
-    if (!summary) return null;
-
-    return keywords.some((keyword) => mentionsKeyword(summary, keyword));
-  } catch {
-    return null;
-  } finally {
-    clearTimeout(timer);
+  // The exact title first, then the other ч/ќ / џ/ѓ spelling of the same name,
+  // each on the Macedonian, Serbian and Croatian wikis.
+  const terms = [entry.answer, ...spellingVariants(entry.answer)].slice(0, 2);
+  const attempts: Array<{ host: string; term: string }> = [];
+  for (const term of terms) {
+    for (const host of WIKI_HOSTS) attempts.push({ host, term });
   }
+
+  const startedAt = Date.now();
+  const perRequest = Math.max(700, Math.floor(timeoutMs / 3));
+  let failed = false;
+  let ambiguous = false;
+
+  for (const attempt of attempts.slice(0, 5)) {
+    if (Date.now() - startedAt > timeoutMs) break;
+
+    const lookup = await fetchSummary(attempt.host, attempt.term, perRequest);
+    if (lookup.status === "error") {
+      failed = true;
+      continue;
+    }
+    if (lookup.status === "missing") continue;
+
+    // A disambiguation page names no single thing, so it never confirms the
+    // answer — but another wiki may still hold the real article.
+    if (lookup.data.type === "disambiguation") {
+      ambiguous = true;
+      continue;
+    }
+
+    const summary = `${lookup.data.title ?? ""} ${lookup.data.description ?? ""} ${
+      lookup.data.extract ?? ""
+    }`.trim();
+    if (!summary) {
+      failed = true;
+      continue;
+    }
+
+    if (keywords.some((keyword) => mentionsKeyword(summary, keyword))) return true;
+  }
+
+  if (ambiguous) return false;
+  return failed ? null : false;
 }
 
 async function wikiVerdicts(entries: Entry[], timeoutMs: number): Promise<Verdict[]> {

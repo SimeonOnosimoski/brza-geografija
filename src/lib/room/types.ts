@@ -57,6 +57,9 @@ export type MpSubmission = {
   clientId: string;
   nickname: string;
   answers: Record<string, StoredAnswer>;
-  /** Client ids of the players who voted „Одобри“ on this submission's answers. */
-  approvals: string[];
+  /**
+   * Community „Одобри“ votes, keyed by answer slot: slot -> client ids.
+   * A vote is always for one specific answer, never for the whole submission.
+   */
+  approvals: Record<string, string[]>;
 };

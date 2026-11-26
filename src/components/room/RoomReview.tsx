@@ -18,7 +18,8 @@ type RoomReviewProps = {
   room: MpRoom;
   scored: ScoredRound;
   isHost: boolean;
-  onApprove: (submissionId: string, approvals: string[]) => void | Promise<void>;
+  /** Vote for one exact cell: this submission's answer in this slot. */
+  onApprove: (submissionId: string, slot: number) => void | Promise<void>;
   onNext: () => void | Promise<void>;
 };
 
@@ -128,7 +129,7 @@ function AnswerLine({
   onApprove,
 }: {
   answer: RoundAnswer;
-  onApprove: (submissionId: string, approvals: string[]) => void | Promise<void>;
+  onApprove: (submissionId: string, slot: number) => void | Promise<void>;
 }) {
   const badge = BADGES[answer.badge];
   const submissionId = answer.submissionId;
@@ -168,7 +169,7 @@ function AnswerLine({
       {answer.canApprove && submissionId ? (
         <button
           type="button"
-          onClick={() => void onApprove(submissionId, answer.approvals)}
+          onClick={() => void onApprove(submissionId, answer.slot)}
           className="mt-1.5 inline-flex items-center gap-1.5 rounded-full border border-accent/40 bg-accent-soft px-2.5 py-1 text-[10px] font-bold text-accent transition active:translate-y-0.5"
         >
           Одобри

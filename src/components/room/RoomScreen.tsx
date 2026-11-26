@@ -209,9 +209,10 @@ export function RoomScreen({ code }: { code: string }) {
     await refresh();
   };
 
-  const handleApprove = async (submissionId: string, approvals: string[]) => {
+  /** The vote goes to one answer: this player, this category. */
+  const handleApprove = async (submissionId: string, slot: number) => {
     if (!me) return;
-    await approveAnswer(submissionId, approvals, me.clientId);
+    await approveAnswer(submissionId, String(slot), me.clientId);
     await refresh();
   };
 

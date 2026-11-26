@@ -141,8 +141,9 @@ create table if not exists public.mp_submissions (
   -- slot -> { "text": "Скопје", "normalized": "скопје", "valid": true }
   -- valid is null until the checker (or the room vote) decides.
   answers jsonb not null default '{}'::jsonb,
-  -- client ids of the players who voted „Одобри“ on this submission.
-  approvals jsonb not null default '[]'::jsonb,
+  -- „Одобри“ votes per answer slot: { "3": ["client-id", ...] }.
+  -- A vote always covers one (player, category) cell, never the whole row.
+  approvals jsonb not null default '{}'::jsonb,
   submitted_at timestamptz not null default now(),
 
   constraint mp_submissions_round_client_key unique (room_id, round, client_id)
@@ -150,6 +151,14 @@ create table if not exists public.mp_submissions (
 
 create index if not exists mp_submissions_room_round_idx
   on public.mp_submissions (room_id, round);
+
+-- Older installations kept a flat list of voters on the submission, which
+-- approved every rejected answer of that player at once. Such a list cannot be
+-- traced back to one answer, so it is cleared once; votes from now on are
+-- keyed by answer slot.
+alter table public.mp_submissions alter column approvals set default '{}'::jsonb;
+update public.mp_submissions set approvals = '{}'::jsonb
+  where jsonb_typeof(approvals) <> 'object';
 
 alter table public.mp_rooms enable row level security;
 alter table public.mp_players enable row level security;

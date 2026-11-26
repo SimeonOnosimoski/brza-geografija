@@ -149,6 +149,22 @@ function toPlayer(row: Row): MpPlayer {
   };
 }
 
+/**
+ * Community votes, keyed by answer slot. An older build stored a flat list of
+ * client ids on the submission, which approved every rejected answer at once;
+ * such a list cannot be mapped back to one answer, so it is dropped.
+ */
+function approvalVotes(value: unknown): Record<string, string[]> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  const result: Record<string, string[]> = {};
+  for (const [slot, voters] of Object.entries(value as Row)) {
+    if (!Array.isArray(voters)) continue;
+    const list = voters.filter((voter): voter is string => typeof voter === "string");
+    if (list.length > 0) result[slot] = list;
+  }
+  return result;
+}
+
 function toSubmission(row: Row): MpSubmission {
   return {
     id: textValue(row.id),
@@ -156,9 +172,7 @@ function toSubmission(row: Row): MpSubmission {
     clientId: textValue(row.client_id),
     nickname: textValue(row.nickname, "Играч"),
     answers: storedAnswers(row.answers),
-    approvals: Array.isArray(row.approvals)
-      ? row.approvals.filter((value): value is string => typeof value === "string")
-      : [],
+    approvals: approvalVotes(row.approvals),
   };
 }
 
@@ -397,7 +411,11 @@ export async function pushProgress(
     .eq("client_id", clientId);
 }
 
-/** Write this player's frozen answers into mp_submissions. */
+/**
+ * Write this player's frozen answers into mp_submissions. A new row starts
+ * with an empty votes object (never the old flat array), and sending the same
+ * round again only replaces the answers — the room's „Одобри“ votes survive.
+ */
 export async function submitRound(
   room: MpRoom,
   player: MpPlayer,
@@ -406,17 +424,34 @@ export async function submitRound(
   const supabase = getSupabase();
   if (!supabase) return { ok: false, error: "off" };
 
+  const existing = await withTimeout(
+    supabase
+      .from(SUBMISSIONS)
+      .select("id")
+      .eq("room_id", room.id)
+      .eq("round", room.round)
+      .eq("client_id", player.clientId)
+      .maybeSingle(),
+  );
+
+  if (!existing) return { ok: false, error: "network" };
+  if (existing.error) return dbFailure(existing.error);
+
+  const payload = {
+    nickname: player.nickname,
+    answers: collectAnswers(room.categories, answers),
+  };
+
   const result = await withTimeout(
-    supabase.from(SUBMISSIONS).upsert(
-      {
-        room_id: room.id,
-        round: room.round,
-        client_id: player.clientId,
-        nickname: player.nickname,
-        answers: collectAnswers(room.categories, answers),
-      },
-      { onConflict: "room_id,round,client_id" },
-    ),
+    existing.data
+      ? supabase.from(SUBMISSIONS).update(payload).eq("id", (existing.data as Row).id as string)
+      : supabase.from(SUBMISSIONS).insert({
+          room_id: room.id,
+          round: room.round,
+          client_id: player.clientId,
+          approvals: {},
+          ...payload,
+        }),
   );
 
   if (!result) return { ok: false, error: "network" };
@@ -449,6 +484,9 @@ export async function ensureMissingSubmissions(
         client_id: player.clientId,
         nickname: player.nickname,
         answers: collectAnswers(room.categories, player.answers),
+        // Only used when the row is new: a submission is born with no votes,
+        // never with the legacy flat array the old build wrote.
+        approvals: {},
       },
       { onConflict: "room_id,round,client_id", ignoreDuplicates: true },
     );
@@ -464,17 +502,30 @@ export async function updateSubmissionValidity(
   await supabase.from(SUBMISSIONS).update({ answers }).eq("id", submissionId);
 }
 
-/** Community veto: one more „Одобри“ vote on a rejected answer. */
+/**
+ * Community vote: one more „Одобри“ on exactly one answer of a submission.
+ * The stored votes are read first, so the other categories are never touched.
+ */
 export async function approveAnswer(
   submissionId: string,
-  approvals: readonly string[],
+  slot: string,
   clientId: string,
 ): Promise<void> {
   const supabase = getSupabase();
   if (!supabase) return;
 
-  const next = approvals.includes(clientId) ? [...approvals] : [...approvals, clientId];
-  await supabase.from(SUBMISSIONS).update({ approvals: next }).eq("id", submissionId);
+  const current = await withTimeout(
+    supabase.from(SUBMISSIONS).select("approvals").eq("id", submissionId).maybeSingle(),
+  );
+
+  const votes = approvalVotes(current?.data?.approvals);
+  const voters = votes[slot] ?? [];
+  if (voters.includes(clientId)) return;
+
+  await supabase
+    .from(SUBMISSIONS)
+    .update({ approvals: { ...votes, [slot]: [...voters, clientId] } })
+    .eq("id", submissionId);
 }
 
 /** Host: bank the round, then move to the next round or the podium. */
