@@ -42,6 +42,7 @@ const SINGLE_LETTERS: Readonly<Record<string, string>> = {
   t: "т",
   u: "у",
   v: "в",
+  x: "кс",
   z: "з",
   č: "ч",
   ć: "ќ",

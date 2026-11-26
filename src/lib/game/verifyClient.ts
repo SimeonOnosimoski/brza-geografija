@@ -1,10 +1,11 @@
+import { normalizeAnswer } from "./normalize";
 import type { VerificationVerdict } from "./types";
 
 /**
- * Client-side ceiling: the route gives up after 4s, but the free Wikipedia
- * fallback can add a few seconds when the LLM check fails.
+ * Client-side ceiling: the route gives up after its own budget, but the free
+ * Wikipedia fallback can add a few seconds when the LLM check fails.
  */
-const VERIFY_TIMEOUT_MS = 8000;
+const VERIFY_TIMEOUT_MS = 12000;
 
 export type VerificationEntry = {
   /** A classic category id or a room host's custom category name. */
@@ -14,14 +15,34 @@ export type VerificationEntry = {
 
 type VerifyResponse = {
   status?: string;
-  results?: Array<{ category?: string; valid?: boolean }>;
+  results?: Array<{ category?: string; answer?: string; valid?: boolean }>;
 };
 
 /**
- * Ask the server to verify answers that are not in the local dictionary.
- * Returns a category -> { valid } map, or null when the check is unavailable
- * (no API key, timeout, network or malformed response). Never throws: the
- * results screen must always render.
+ * A verdict belongs to one answer in one category, so the same word can be
+ * accepted as a city and rejected as a river.
+ */
+export function verdictKey(category: string, answer: string): string {
+  return `${category.toLowerCase()}\u0000${normalizeAnswer(answer)}`;
+}
+
+/** Verdict of one exact (category, answer) pair, or undefined if unknown. */
+export function verdictFor(
+  verdicts: ReadonlyMap<string, VerificationVerdict> | null,
+  category: string,
+  answer: string,
+): VerificationVerdict | undefined {
+  return verdicts?.get(verdictKey(category, answer));
+}
+
+/**
+ * Ask the server to verify answers that are not in the local dictionary. One
+ * call carries every answer of a round, so a room with eight players still
+ * spends a single request instead of dozens.
+ *
+ * Returns a map keyed by (category, answer), or null when the check is
+ * unavailable (no API key, timeout, network or malformed response). Never
+ * throws: the results screen must always render.
  */
 export async function requestVerification(
   letter: string,
@@ -48,7 +69,9 @@ export async function requestVerification(
     const verdicts = new Map<string, VerificationVerdict>();
     for (const result of data.results) {
       if (typeof result?.category !== "string" || typeof result.valid !== "boolean") continue;
-      verdicts.set(result.category, { valid: result.valid });
+      const answer = typeof result.answer === "string" ? result.answer : "";
+      if (!answer) continue;
+      verdicts.set(verdictKey(result.category, answer), { valid: result.valid });
     }
 
     return verdicts.size > 0 ? verdicts : null;

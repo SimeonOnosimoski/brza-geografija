@@ -8,23 +8,38 @@ import type { CategoryId } from "@/lib/game/types";
 /**
  * Answer verification that costs nothing to run.
  *
- * 1. Groq free tier (`llama-3.3-70b-versatile`, OpenAI-compatible endpoint),
- *    used when GROQ_API_KEY is set.
- * 2. Macedonian Wikipedia (mk.wikipedia.org) — article search plus the intro
- *    summary, used for whatever the LLM check could not answer: missing key,
- *    HTTP error, timeout or unparsable reply.
+ * 1. Groq free tier (OpenAI-compatible endpoint), used when GROQ_API_KEY is
+ *    set. Every answer of a round travels in ONE request: a room with eight
+ *    players spends a single call instead of forty, which is what kept the
+ *    free tier's per-minute limit from dropping answers.
+ * 2. Macedonian/Serbian/Croatian Wikipedia search, plus an English search for
+ *    Latin-transliterated place names, used for whatever the LLM check could
+ *    not answer: missing key, HTTP error, timeout or unparsable reply.
+ *
+ * Verdicts are cached per (category, letter, answer) and concurrent requests for
+ * the same word share one in-flight lookup, so a repeated word resolves
+ * instantly and never triggers a second network call.
  *
  * `unavailable` is returned only when neither check could run at all, so the
  * client falls back to "unverified" instead of penalising a real answer.
  */
 const GROQ_ENDPOINT = "https://api.groq.com/openai/v1/chat/completions";
 /**
- * `llama-3.3-70b-versatile` was retired; these are the hosted models the free
- * tier still serves. Override with GROQ_MODEL when the account changes.
+ * `llama-3.3-70b-versatile` was retired from some accounts and the scout model
+ * has a smaller context. The first model that answers wins; the next is tried
+ * when one errors, returns an empty reply or an unparsable one.
  */
-const GROQ_MODEL = process.env.GROQ_MODEL?.trim() || "openai/gpt-oss-120b";
-/** Budget for the LLM; the Wikipedia fallback needs room after it. */
-const GROQ_TIMEOUT_MS = 3500;
+const GROQ_MODELS: readonly string[] = Array.from(
+  new Set(
+    [
+      process.env.GROQ_MODEL?.trim() || "openai/gpt-oss-120b",
+      "llama-3.3-70b-versatile",
+      "meta-llama/llama-4-scout-17b-16e-instruct",
+    ].filter(Boolean),
+  ),
+);
+/** Budget for one model attempt; the Wikipedia fallback needs room after it. */
+const GROQ_TIMEOUT_MS = 7000;
 
 /**
  * Macedonian Wikipedia is the reference, but Balkan place names are often
@@ -36,13 +51,15 @@ const WIKI_HOSTS = [
   "https://sr.wikipedia.org",
   "https://hr.wikipedia.org",
 ] as const;
-const WIKI_TIMEOUT_MS = 3000;
+const WIKI_ENGLISH_HOST = "https://en.wikipedia.org";
+const WIKI_TIMEOUT_MS = 4000;
 /** Wikimedia expects a descriptive User-Agent. */
 const WIKI_USER_AGENT = "BrzaGeografija/1.0 (free daily word game; answer verification)";
 
 /** Hard ceiling for the whole route, so the results screen is never blocked. */
-const TOTAL_TIMEOUT_MS = 7000;
-const MAX_ENTRIES = 6;
+const TOTAL_TIMEOUT_MS = 14000;
+/** A full pair of players' answers still fits in one batch. */
+const MAX_ENTRIES = 60;
 
 const CATEGORY_NAMES: Record<string, string> = {
   drzava: "Држава",
@@ -124,6 +141,61 @@ function spellingVariants(term: string): string[] {
   return variants.slice(0, 3);
 }
 
+/** Spacing variants of a name: „Улан Батор“ → „Уланбатор“. */
+function spacingVariants(term: string): string[] {
+  const collapsed = term.replace(/[\s-]+/g, "");
+  return collapsed && normalizeTerm(collapsed) !== normalizeTerm(term) ? [collapsed] : [];
+}
+
+/**
+ * Cyrillic → Latin, so a Macedonian transcription can be searched on the
+ * English Wikipedia ("Уланбатур" → "ulanbatur" → Ulaanbaatar).
+ */
+const LATIN_MAP: Readonly<Record<string, string>> = {
+  а: "a",
+  б: "b",
+  в: "v",
+  г: "g",
+  д: "d",
+  ѓ: "gj",
+  е: "e",
+  ж: "zh",
+  з: "z",
+  ѕ: "dz",
+  и: "i",
+  ј: "j",
+  к: "k",
+  л: "l",
+  љ: "lj",
+  м: "m",
+  н: "n",
+  њ: "nj",
+  о: "o",
+  п: "p",
+  р: "r",
+  с: "s",
+  т: "t",
+  ќ: "kj",
+  у: "u",
+  ф: "f",
+  х: "h",
+  ц: "c",
+  ч: "ch",
+  џ: "dj",
+  ш: "sh",
+};
+
+function latinize(value: string): string {
+  let result = "";
+  for (const char of value.toLowerCase()) {
+    result += LATIN_MAP[char] ?? char;
+  }
+  return result;
+}
+
+/** The categories where an English search can confirm a Macedonian name. */
+const GEOGRAPHY_CATEGORIES: ReadonlySet<string> = new Set(["drzava", "grad", "reka", "planina"]);
+
 /**
  * The opening sentence of the summary names what the article is about, and
  * these are the words it uses. Matching is substring-based on purpose:
@@ -153,6 +225,14 @@ const CATEGORY_KEYWORDS: Record<string, readonly string[]> = {
     "примат",
     "мајмун",
   ],
+};
+
+/** English wordings, for the Latin-transliterated search fallback. */
+const ENGLISH_KEYWORDS: Record<string, readonly string[]> = {
+  drzava: ["country", "state", "republic", "kingdom", "sovereign"],
+  grad: ["city", "town", "municipality", "capital"],
+  reka: ["river", "tributary", "stream"],
+  planina: ["mountain", "massif", "peak", "range"],
 };
 
 /**
@@ -297,8 +377,9 @@ function contextKeywords(category: string): readonly string[] | null {
   return null;
 }
 
-type Entry = { category: string; answer: string };
-type Verdict = { category: string; valid: boolean };
+/** One normalized answer to judge; `id` ties the verdict to the request. */
+type Entry = { id: number; category: string; answer: string; normalized: string };
+type Verdict = { category: string; answer: string; valid: boolean };
 
 /**
  * The category definitions below are deliberately generous and explicit.
@@ -315,13 +396,15 @@ const SYSTEM_PROMPT = [
   "3. Придавки, глаголи, прилози, изрази од повеќе зборови, случајни фрази, бесмислени зборови, печатни грешки и сè што не започнува со буквата.",
   "4. Вистински македонски збор сместен во погрешна категорија („Вардар“ за „Држава“ е невалиден).",
   "5. Множина: прифаќаш именка во ЕДНИНА или сопствено име. „Мечка“ е валидна, „Мечки“ не е; „Река“ е валидна, „Реки“ не е.",
-  "6. Ако поимот е измислен, бесмислен или очигледно не постои, врати false. Но ако поимот е вистински и само не си сосема сигурен во точниот правопис, прифати го (види точка 7).",
+  "6. Ако поимот е измислен, бесмислен или очигледно не постои, врати false. Но ако поимот е вистински и само не си сосема сигурен во точниот правопис, прифати го (види точки 7–9).",
   "7. ВИСТИНСКИ ПОИМИ И ВАРИЈАНТИ НА ПИШУВАЊЕ: секој вистински град, село, река, планина, држава, остров, животно или растение — и македонски и странски, и голем и мал — е валиден одговор. Никогаш не го одбивај затоа што местото е мало, малку познато или не си слушнал за него; ако тоа е вистинско населено место или вистински вид, одговорот е valid: true.",
-  "7а. Истиот поим смее да биде напишан со ч или ќ, со џ или ѓ, со љ или лј, со њ или нј: „Госпиќ“ и „Госпич“ (Gospić), „Пеќ“ и „Печ“ (Peć), „Ѓаковица“ и „Ђаковица“ (Đakovica), „Љубљана“ и „Лјубљана“, „Његотин“ и „Неготин“. Разликата во овие букви НИКОГАШ не е причина за false кога поимот е вистинско место, личност или вид. Прифаќаш и македонски, и српски, и хрватски, и босански облик на истото име („Ниш“, „Чачак“, „Книн“, „Шибеник“, „Карловац“, „Загреб“, „Сараево“, „Подгорица“, „Тирана“, „Солун“).",
-  "ЖИВОТНО: прифаќаш СЕКОЈ член на животинското царство — цицачи, птици (на пример „страчка“, „славеј“, „штрк“, „орел“, „врапче“, „гулаб“), риби („сом“, „пастрмка“, „шаран“, „штука“, „крап“), инсекти („скакулец“, „стршлен“, „пчела“, „мравка“, „мува“, „пеперутка“), влекачи, водоземци („смок“, „жаба“, „гуштер“, „желка“), мекотели, ракови, пајаци и црви. Ако суштеството е животно, одговорот е валиден.",
+  "8. СТРАНСКИ ИМИЊА ПРЕПИШАНИ ВО КИРИЛИЦА: странските сопствени имиња македонците ги пишуваат на повеќе начини и разликата НИКОГАШ не е причина за false кога поимот е вистински. Прифаќаш разлики во разделување („Уланбатор“ = „Улан Батор“, „Шриланка“ = „Шри Ланка“, „Новисад“ = „Нови Сад“, „Саопауло“ = „Сао Пауло“), во самогласки при транскрипција („Уланбатур“ = „Улан Батор“, „Аирес“ = „Ајрес“, „Буенос Аирес“ = „Буенос Ајрес“) и во согласки ч/ќ, џ/ѓ, љ/лј, њ/нј („Госпиќ“ = „Госпич“, „Пеќ“ = „Печ“, „Ѓаковица“ = „Ђаковица“, „Љубљана“ = „Лјубљана“). Ако препознаваш вистински град, држава, река или планина во одговорот, тој е valid: true дури и ако е една буква погрешно напишана.",
+  "8а. Прифаќаш и македонски, и српски, и хрватски, и босански облик на истото име („Ниш“, „Чачак“, „Книн“, „Шибеник“, „Карловац“, „Загреб“, „Сараево“, „Подгорица“, „Тирана“, „Солун“).",
+  "9. ПРИФАЌАШ СИТЕ ВИСТИНСКИ ПРЕТСТАВНИЦИ, без разлика на големина или слава: секое село, секоја рекичка, секој врв, секој вид птица, риба, инсект, цицач, влекач, водоземец, мекотел, рак, пајак и црв; секое дрво, цвеќе, билка, зачин, овошје, зеленчук и житарица. Само непостоечки или бесмислен збор е false.",
+  "ЖИВОТНО: прифаќаш СЕКОЈ член на животинското царство — цицачи, птици (на пример „ној“, „страчка“, „славеј“, „штрк“, „орел“, „врапче“, „гулаб“), риби („сом“, „пастрмка“, „шаран“, „штука“, „крап“), инсекти („скакулец“, „стршлен“, „пчела“, „мравка“, „мува“, „пеперутка“), влекачи, водоземци („смок“, „жаба“, „гуштер“, „желка“), мекотели, ракови, пајаци и црви. Ако суштеството е животно, одговорот е валиден.",
   "РАСТЕНИЕ: прифаќаш дрвја, цвеќиња, билки, зачини, овошје, зеленчук и житарици (на пример „слива“, „спанаќ“, „сончоглед“, „смрека“, „шафран“, „јаболко“, „кромид“, „домат“, „пиперка“). Ако е растение, дел од растение или растителен производ што се нарекува растение, одговорот е валиден.",
   "ДРЖАВА: прифаќаш и стандардно/кратко и официјално име — „Македонија“ и „Северна Македонија“, „Британија“ и „Велика Британија“, „Америка“ и „Соединети Американски Држави“, „Холандија“ и „Нидерландија“. Прифаќаш и држави што не се членки на ОН кога се вистински територии со име.",
-  "ГРАД: прифаќаш секое населено место, и македонско и странско, со краткото или целото име („Скопје“, „Њу Јорк“, „Мексико Сити“).",
+  "ГРАД: прифаќаш секое населено место, и македонско и странско, со краткото или целото име („Скопје“, „Њу Јорк“, „Мексико Сити“, „Улан Батор“).",
   "РЕКА: прифаќаш реки, притоки и канали со краткото или целото име („Вардар“, „Голема Морава“, „Рио Гранде“).",
   "ПЛАНИНА: прифаќаш планини, планински масиви и нивни врвови, и со краткото и со целото име — „Шара“ и „Шар Планина“, „Пелистер“ и „Баба“, „Кораб“ и „Кораб Планина“. Прифаќаш и познат врв кога е очигледно дел од планината.",
   "СОБА ВО ЖИВО: категоријата може да биде и слободен македонски назив што домаќин го избрал за собата. За него важат истите строги правила: прифаќаш само конкретен, вистински поим што очигледно и припаѓа на таа категорија и започнува со буквата; називот на категоријата и општите класни именки се невалидни и тука.",
@@ -344,78 +427,123 @@ function parseEntries(body: unknown, letter: string): Entry[] | null {
   if (!Array.isArray(entries) || entries.length === 0) return null;
 
   const parsed: Entry[] = [];
+  const seen = new Set<string>();
 
   for (const value of entries.slice(0, MAX_ENTRIES)) {
     if (!value || typeof value !== "object") continue;
     const { category, answer } = value as { category?: unknown; answer?: unknown };
     if (typeof category !== "string" || typeof answer !== "string") continue;
 
-    const categoryKeyValue = normalizeCategory(category);
-    if (!categoryKeyValue) continue;
+    const categoryValue = normalizeCategory(category);
+    if (!categoryValue) continue;
 
     const text = transliterate(answer.trim());
     if (text.length === 0 || text.length > 60) continue;
     if (text.charAt(0).toUpperCase() !== letter) continue;
 
-    parsed.push({ category: categoryKeyValue, answer: text });
+    const normalized = normalizeAnswer(text);
+    if (!normalized) continue;
+
+    const key = `${categoryValue}\u0000${normalized}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+
+    parsed.push({ id: parsed.length, category: categoryValue, answer: text, normalized });
   }
 
   return parsed.length > 0 ? parsed : null;
 }
 
-function readVerdicts(content: string): Verdict[] | null {
+/** Read the model's JSON, matching verdicts back to the entries by id. */
+function readVerdicts(content: string, entries: readonly Entry[]): Map<number, boolean> | null {
   const start = content.indexOf("{");
   const end = content.lastIndexOf("}");
   if (start === -1 || end <= start) return null;
 
+  let parsed: { results?: unknown };
   try {
-    const parsed = JSON.parse(content.slice(start, end + 1)) as { results?: unknown };
-    if (!Array.isArray(parsed.results)) return null;
-
-    const verdicts: Verdict[] = [];
-    for (const value of parsed.results) {
-      if (!value || typeof value !== "object") continue;
-      const { category, valid } = value as { category?: unknown; valid?: unknown };
-      if (typeof category !== "string" || typeof valid !== "boolean") continue;
-
-      const categoryKeyValue = normalizeCategory(category);
-      if (!categoryKeyValue) continue;
-      verdicts.push({ category: categoryKeyValue, valid });
-    }
-
-    return verdicts.length > 0 ? verdicts : null;
+    parsed = JSON.parse(content.slice(start, end + 1)) as { results?: unknown };
   } catch {
     return null;
   }
+
+  if (!Array.isArray(parsed.results)) return null;
+
+  const byId = new Map<number, Entry>(entries.map((entry) => [entry.id, entry]));
+  const byAnswer = new Map<string, Entry>();
+  for (const entry of entries) {
+    byAnswer.set(`${categoryKey(entry.category)}\u0000${normalizeTerm(entry.normalized)}`, entry);
+  }
+
+  const verdicts = new Map<number, boolean>();
+
+  for (const value of parsed.results) {
+    if (!value || typeof value !== "object") continue;
+    const { id, category, answer, valid } = value as {
+      id?: unknown;
+      category?: unknown;
+      answer?: unknown;
+      valid?: unknown;
+    };
+    if (typeof valid !== "boolean") continue;
+
+    let entry = typeof id === "number" ? byId.get(id) : undefined;
+
+    // Older prompts (and some models) echo the category and the answer
+    // instead of the id; accept that too.
+    if (!entry && typeof category === "string" && typeof answer === "string") {
+      entry = byAnswer.get(
+        `${categoryKey(normalizeCategory(category) ?? category)}\u0000${normalizeTerm(answer)}`,
+      );
+    }
+
+    if (!entry) continue;
+    verdicts.set(entry.id, valid);
+  }
+
+  return verdicts.size > 0 ? verdicts : null;
 }
 
 /* -------------------------------------------------------------------------- */
 /* Primary: Groq free tier                                                     */
 /* -------------------------------------------------------------------------- */
 
-async function groqVerdicts(letter: string, entries: Entry[]): Promise<Verdict[] | null> {
+async function groqAttempt(
+  model: string,
+  letter: string,
+  entries: readonly Entry[],
+  timeoutMs: number,
+): Promise<Map<number, boolean> | null> {
   const apiKey = process.env.GROQ_API_KEY;
   if (!apiKey) return null;
 
   const userPrompt = [
     `Буква: ${letter}`,
-    "Провери ги следниве одговори (JSON):",
-    JSON.stringify(entries),
+    "Провери ги следниве одговори (JSON). Секој има id; врати verdict за СЕКОЈ id:",
+    JSON.stringify(
+      entries.map((entry) => ({
+        id: entry.id,
+        category: entry.category,
+        categoryName: CATEGORY_NAMES[entry.category] ?? entry.category,
+        answer: entry.normalized,
+      })),
+    ),
     "За секој одговор одлучи дали е вистински македонски збор или назив што припаѓа на наведената категорија и започнува со буквата.",
     "Строго: прифати именка во еднина или конкретно сопствено име. Одбиј: множина („Мечки“), придавки, глаголи, изрази од повеќе зборови, самиот назив на категоријата и општи класни именки („храна“, „пијалак“, „птица“, „риба“, „дрво“, „овошје“, „актер“).",
     "ВАЖНО: не одбивај вистински поим само затоа што е мал или помалку познат. Секој вистински град, село, река, планина, држава, животно и растение е валиден, вклучително мали балкански места („Госпич“, „Книн“, „Чачак“, „Ниш“, „Печ“, „Бихаќ“, „Требиње“).",
     "Прифати варијанти на пишување со ч/ќ, џ/ѓ, љ/лј, њ/нј: „Госпиќ“ = „Госпич“, „Пеќ“ = „Печ“, „Ѓаковица“ = „Ђаковица“. Разликата во буквата не е причина за false кога поимот е вистински. Само измислен или бесмислен збор е false.",
-    "Прифати ги сите членови на животинското царство (птици, риби, инсекти, влекачи, водоземци, мекотели, ракови) и сите растенија (дрвја, цвеќиња, билки, зачини, овошје, зеленчук, житарици).",
+    "Прифати странски имиња со различно разделување или транскрипција: „Уланбатор“ = „Улан Батор“, „Уланбатур“ = „Улан Батор“, „Шриланка“ = „Шри Ланка“, „Новисад“ = „Нови Сад“, „Саопауло“ = „Сао Пауло“, „Аирес“ = „Ајрес“. Ако во одговорот препознаваш вистинско место, валиден е дури и со една погрешна буква.",
+    "Прифати ги сите членови на животинското царство (птици вклучително „ној“, риби, инсекти, влекачи, водоземци, мекотели, ракови) и сите растенија (дрвја, цвеќиња, билки, зачини, овошје, зеленчук, житарици).",
     "За географија прифати и кратко/разговорно и официјално име: „Шара“ и „Шар Планина“, „Пелистер“ и „Баба“, „Македонија“ и „Северна Македонија“.",
-    "Ако категоријата не е еден од горенаведените идентификатори туку слободен македонски назив (на пример „Позната личност“, „Филм / Серија“, „Спорт / Клуб“, „Бренд“), процени дали одговорот очигледно припаѓа на таа категорија.",
+    "Ако категоријата не е еден од горенаведените идентификатори туку слободен македонски назив (на пример „Позната личност“, „Филм / Серија“, „Спорт / Клуб“, „Бренд“, „Храна“), процени дали одговорот очигледно припаѓа на таа категорија.",
     `Категории: ${Object.entries(CATEGORY_NAMES)
       .map(([id, name]) => `${id} = ${name}`)
       .join(", ")}.`,
-    'Одговори со JSON во формат: {"results":[{"category":"drzava","valid":true}]}',
+    'Одговори со JSON во формат: {"results":[{"id":0,"valid":true},{"id":1,"valid":false}]}',
   ].join("\n");
 
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), GROQ_TIMEOUT_MS);
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
     const response = await fetch(GROQ_ENDPOINT, {
@@ -425,7 +553,7 @@ async function groqVerdicts(letter: string, entries: Entry[]): Promise<Verdict[]
         Authorization: `Bearer ${apiKey}`,
       },
       body: JSON.stringify({
-        model: GROQ_MODEL,
+        model,
         // Strictly factual and repeatable: no sampling, no creative leniency.
         temperature: 0,
         // The hosted models are reasoning models: the budget must cover their
@@ -448,9 +576,9 @@ async function groqVerdicts(letter: string, entries: Entry[]): Promise<Verdict[]
     };
     const content = data.choices?.[0]?.message?.content;
 
-    if (typeof content !== "string") return null;
+    if (typeof content !== "string" || !content.trim()) return null;
 
-    return readVerdicts(content);
+    return readVerdicts(content, entries);
   } catch {
     return null;
   } finally {
@@ -458,11 +586,34 @@ async function groqVerdicts(letter: string, entries: Entry[]): Promise<Verdict[]
   }
 }
 
+/**
+ * One request for the whole round, with a fallback model when the first one
+ * errors or returns nothing usable.
+ */
+async function groqVerdicts(
+  letter: string,
+  entries: readonly Entry[],
+  deadline: number,
+): Promise<Map<number, boolean> | null> {
+  if (entries.length === 0) return null;
+
+  for (const model of GROQ_MODELS) {
+    const remaining = deadline - Date.now();
+    if (remaining < 800) break;
+
+    const verdicts = await groqAttempt(model, letter, entries, Math.min(GROQ_TIMEOUT_MS, remaining));
+    if (verdicts && verdicts.size > 0) return verdicts;
+  }
+
+  return null;
+}
+
 /* -------------------------------------------------------------------------- */
-/* Fallback: Macedonian Wikipedia                                             */
+/* Fallback: Wikipedia search                                                 */
 /* -------------------------------------------------------------------------- */
 
-type WikiPage = { title?: string; extract?: string };
+type WikiPage = { title?: string; extract?: string; snippet?: string };
+type WikiSearchHit = { title?: string };
 type WikiSummary = {
   type?: string;
   title?: string;
@@ -568,6 +719,7 @@ function confirmsCategory(extract: string, category: string): boolean {
   return detectCategory(definitionText(extract)) === category;
 }
 
+/** Search with intro extracts in one request (the generator search API). */
 function searchUrl(host: string, term: string): string {
   const url = new URL(`${host}/w/api.php`);
   url.searchParams.set("action", "query");
@@ -584,6 +736,19 @@ function searchUrl(host: string, term: string): string {
   return url.toString();
 }
 
+/** Plain title search, for when the generator finds no article to read. */
+function listSearchUrl(host: string, term: string): string {
+  const url = new URL(`${host}/w/api.php`);
+  url.searchParams.set("action", "query");
+  url.searchParams.set("format", "json");
+  url.searchParams.set("formatversion", "2");
+  url.searchParams.set("list", "search");
+  url.searchParams.set("srsearch", term);
+  url.searchParams.set("srnamespace", "0");
+  url.searchParams.set("srlimit", "3");
+  return url.toString();
+}
+
 /** One page's description and intro, by exact title. */
 function summaryUrl(host: string, term: string): string {
   return `${host}/api/rest_v1/page/summary/${encodeURIComponent(term.replace(/ /g, "_"))}`;
@@ -594,10 +759,10 @@ function summaryUrl(host: string, term: string): string {
  * Wikimedia rate-limits per IP and every player shares this server's IP.
  */
 const wikiCache = new Map<string, boolean>();
-const WIKI_CACHE_LIMIT = 500;
+const WIKI_CACHE_LIMIT = 2000;
 
-function cacheKey(entry: Entry): string {
-  return `${entry.category}:${normalizeTerm(entry.answer)}`;
+function cacheKey(entry: Entry, letter: string): string {
+  return `${entry.category}\u0000${letter}\u0000${entry.normalized}`;
 }
 
 function rememberVerdict(key: string, valid: boolean): void {
@@ -606,6 +771,29 @@ function rememberVerdict(key: string, valid: boolean): void {
     if (!oldest.done) wikiCache.delete(oldest.value);
   }
   wikiCache.set(key, valid);
+}
+
+async function fetchJson<T>(
+  url: string,
+  timeoutMs: number,
+  accept = "application/json",
+): Promise<T | null> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    const response = await fetch(url, {
+      headers: { Accept: accept, "User-Agent": WIKI_USER_AGENT },
+      signal: controller.signal,
+    });
+
+    if (!response.ok) return null;
+    return (await response.json()) as T;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /**
@@ -622,80 +810,131 @@ async function searchVerdict(
   category: string,
   timeoutMs: number,
 ): Promise<boolean | null> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const data = await fetchJson<{ query?: { pages?: WikiPage[] } }>(
+    searchUrl(host, answer),
+    timeoutMs,
+  );
 
-  try {
-    const response = await fetch(searchUrl(host, answer), {
-      headers: {
-        Accept: "application/json",
-        "User-Agent": WIKI_USER_AGENT,
-      },
-      signal: controller.signal,
-    });
+  if (!data) return null;
 
-    if (!response.ok) return null;
+  const pages = data.query?.pages;
 
-    const data = (await response.json()) as { query?: { pages?: WikiPage[] } };
-    const pages = data.query?.pages;
+  // The search itself ran: no article means the answer is not a real term.
+  if (!Array.isArray(pages) || pages.length === 0) {
+    // The generator found nothing; list=search still may, e.g. for a name
+    // written one letter off ("Уланбатур" → "Улан Батор").
+    const hits = await fetchJson<{ query?: { search?: WikiSearchHit[] } }>(
+      listSearchUrl(host, answer),
+      Math.max(700, Math.floor(timeoutMs / 2)),
+    );
+    if (!hits) return null;
 
-    // The search itself ran: no article means the answer is not a real term.
-    if (!Array.isArray(pages) || pages.length === 0) return false;
+    const titles = (hits.query?.search ?? [])
+      .map((hit) => hit.title)
+      .filter((title): title is string => typeof title === "string")
+      .slice(0, 2);
 
-    const page = pickPage(pages, answer);
-    if (!page) return false;
+    if (titles.length === 0) return false;
 
-    const extract = typeof page.extract === "string" ? page.extract.trim() : "";
-    if (!extract) return null;
+    for (const title of titles) {
+      const lookup = await fetchJson<WikiSummary>(
+        summaryUrl(host, title),
+        Math.max(700, Math.floor(timeoutMs / 2)),
+      );
+      if (!lookup) continue;
+      const summary = `${lookup.title ?? ""} ${lookup.description ?? ""} ${lookup.extract ?? ""}`;
+      if (lookup.type === "disambiguation" || !summary.trim()) continue;
+      return confirmsCategory(summary, category);
+    }
 
-    return confirmsCategory(extract, category);
-  } catch {
-    return null;
-  } finally {
-    clearTimeout(timer);
+    return false;
   }
+
+  const page = pickPage(pages, answer);
+  if (!page) {
+    // Nothing with a matching title: read the first extract, which is the
+    // article Wikipedia considers closest to the search.
+    const first = pages.find((candidate) => typeof candidate.extract === "string" && candidate.extract.trim());
+    if (!first?.extract) return false;
+    return confirmsCategory(first.extract, category);
+  }
+
+  const extract = typeof page.extract === "string" ? page.extract.trim() : "";
+  if (!extract) return null;
+
+  return confirmsCategory(extract, category);
+}
+
+/** English search for a Latin-transliterated Balkan/world place name. */
+async function englishVerdict(entry: Entry, timeoutMs: number): Promise<boolean | null> {
+  const keywords = ENGLISH_KEYWORDS[entry.category];
+  if (!keywords) return null;
+
+  const term = latinize(entry.normalized);
+  if (!term || term.length < 3) return null;
+
+  const data = await fetchJson<{ query?: { pages?: WikiPage[] } }>(
+    searchUrl(WIKI_ENGLISH_HOST, term),
+    timeoutMs,
+  );
+  if (!data) return null;
+
+  const pages = data.query?.pages ?? [];
+  const page = pickPage(pages, term) ?? pages[0];
+  const extract = typeof page?.extract === "string" ? page.extract.trim() : "";
+  if (!extract) return null;
+
+  const text = normalizeTerm(extract);
+  return keywords.some((keyword) => new RegExp(`(^| )${escapeRegExp(keyword)}`, "u").test(text));
 }
 
 /**
- * One lookup per answer: the Macedonian wiki first, then the spelling variants
- * („Госпиќ“ → „Госпич“) and the Serbian wiki, which carries most Balkan place
- * names. A wrong-looking ч/ќ must never turn a real town into a rejection.
+ * One lookup per answer: the Macedonian wiki first, then the spelling and
+ * spacing variants („Госпиќ“ → „Госпич“, „Уланбатур“ → „Улан Батор“), the
+ * Serbian wiki, which carries most Balkan place names, and finally an English
+ * search of the Latin form. A wrong-looking letter must never turn a real town
+ * into a rejection.
  */
 async function wikiVerdict(entry: Entry, timeoutMs: number): Promise<boolean | null> {
-  const key = cacheKey(entry);
-  const cached = wikiCache.get(key);
-  if (cached !== undefined) return cached;
-
   // A custom category has no keyword list of its own, so the search API cannot
   // prove the fit: the article's own summary has to.
   if (!isClassicCategory(entry.category)) {
-    const custom = await customCategoryVerdict(entry, Math.min(timeoutMs, 2500));
-    if (custom !== null) rememberVerdict(key, custom);
-    return custom;
+    return customCategoryVerdict(entry, Math.min(timeoutMs, 2500));
   }
 
-  const perRequest = Math.max(700, Math.floor(timeoutMs / 2));
-  const attempts = [
-    { host: WIKI_HOSTS[0], term: entry.answer },
-    ...spellingVariants(entry.answer).map((term) => ({ host: WIKI_HOSTS[0], term })),
-    { host: WIKI_HOSTS[1], term: entry.answer },
-  ].slice(0, 3);
+  const terms = Array.from(
+    new Set([
+      entry.normalized,
+      ...spacingVariants(entry.normalized),
+      ...spellingVariants(entry.normalized),
+    ]),
+  ).slice(0, 4);
 
+  const attempts: Array<{ host: string; term: string }> = [];
+  for (const term of terms) attempts.push({ host: WIKI_HOSTS[0], term });
+  attempts.push({ host: WIKI_HOSTS[1], term: entry.normalized });
+  for (const term of terms.slice(0, 2)) attempts.push({ host: WIKI_HOSTS[1], term });
+
+  const startedAt = Date.now();
+  const perRequest = Math.max(700, Math.floor(timeoutMs / 3));
   let failed = false;
 
-  for (const attempt of attempts) {
+  for (const attempt of attempts.slice(0, 6)) {
+    if (Date.now() - startedAt > timeoutMs) break;
+
     const verdict = await searchVerdict(attempt.host, attempt.term, entry.category, perRequest);
-    if (verdict === true) {
-      rememberVerdict(key, true);
-      return true;
-    }
+    if (verdict === true) return true;
     if (verdict === null) failed = true;
   }
 
+  if (GEOGRAPHY_CATEGORIES.has(entry.category)) {
+    const english = await englishVerdict(entry, Math.max(800, perRequest));
+    if (english === true) return true;
+    if (english === null) failed = true;
+  }
+
   // No article under any spelling is a rejection; a broken request is not.
-  if (failed) return null;
-  rememberVerdict(key, false);
-  return false;
+  return failed ? null : false;
 }
 
 /**
@@ -747,7 +986,7 @@ async function customCategoryVerdict(
 
   // The exact title first, then the other ч/ќ / џ/ѓ spelling of the same name,
   // each on the Macedonian, Serbian and Croatian wikis.
-  const terms = [entry.answer, ...spellingVariants(entry.answer)].slice(0, 2);
+  const terms = [entry.normalized, ...spellingVariants(entry.normalized)].slice(0, 2);
   const attempts: Array<{ host: string; term: string }> = [];
   for (const term of terms) {
     for (const host of WIKI_HOSTS) attempts.push({ host, term });
@@ -790,17 +1029,32 @@ async function customCategoryVerdict(
   return failed ? null : false;
 }
 
-async function wikiVerdicts(entries: Entry[], timeoutMs: number): Promise<Verdict[]> {
-  const verdicts: Verdict[] = [];
+/* -------------------------------------------------------------------------- */
+/* Verdict cache and in-flight deduplication                                  */
+/* -------------------------------------------------------------------------- */
 
-  // Sequential on purpose: Wikimedia rate-limits bursts, and six lookups in a
-  // row still finish well inside the route's budget.
-  for (const entry of entries) {
-    const valid = await wikiVerdict(entry, timeoutMs);
-    if (valid !== null) verdicts.push({ category: entry.category, valid });
+const verdictCache = new Map<string, boolean>();
+const VERDICT_CACHE_LIMIT = 4000;
+
+/** One lookup per key, shared by every request that asks for it meanwhile. */
+const inFlight = new Map<string, Promise<boolean | null>>();
+
+type Deferred = { promise: Promise<boolean | null>; resolve: (value: boolean | null) => void };
+
+function defer(): Deferred {
+  let resolve!: (value: boolean | null) => void;
+  const promise = new Promise<boolean | null>((next) => {
+    resolve = next;
+  });
+  return { promise, resolve };
+}
+
+function remember(key: string, valid: boolean): void {
+  if (verdictCache.size >= VERDICT_CACHE_LIMIT) {
+    const oldest = verdictCache.keys().next();
+    if (!oldest.done) verdictCache.delete(oldest.value);
   }
-
-  return verdicts;
+  verdictCache.set(key, valid);
 }
 
 /* -------------------------------------------------------------------------- */
@@ -826,71 +1080,105 @@ export async function POST(request: Request) {
   }
 
   const startedAt = Date.now();
-  // Keyed by categoryKey so a model echoing different spacing still matches.
-  const results = new Map<string, { valid: boolean }>();
-  const display = new Map<string, string>();
-  for (const entry of entries) display.set(categoryKey(entry.category), entry.category);
+  const verdicts = new Map<number, boolean>();
 
-  // Category tautologies and generic class nouns are rejected outright, before
-  // the dictionary, the model or Wikipedia get a say.
+  // 1. Local rules and cache: no network for category tautologies, generic
+  //    class nouns, dictionary words or a word this process already judged.
+  const fresh: Entry[] = [];
+  const shared: Array<{ entry: Entry; result: Promise<boolean | null> }> = [];
+  const deferred = new Map<number, Deferred>();
+
   for (const entry of entries) {
-    if (isGenericAnswer(entry.answer)) {
-      results.set(categoryKey(entry.category), { valid: false });
+    if (isGenericAnswer(entry.normalized)) {
+      verdicts.set(entry.id, false);
+      continue;
     }
-  }
-
-  // Dictionary first: known classic words resolve without a network round trip.
-  const needsCheck: Entry[] = [];
-  for (const entry of entries) {
-    if (results.has(categoryKey(entry.category))) continue;
 
     const known =
       isClassicCategory(entry.category) &&
       isDictionaryWord(entry.category as CategoryId, normalizeAnswer(entry.answer));
 
-    if (known) results.set(categoryKey(entry.category), { valid: true });
-    else needsCheck.push(entry);
-  }
-
-  if (needsCheck.length > 0) {
-    const llmVerdicts = await groqVerdicts(letter, needsCheck);
-    if (llmVerdicts) {
-      for (const verdict of llmVerdicts) {
-        const key = categoryKey(verdict.category);
-        if (display.has(key) && !results.has(key)) {
-          results.set(key, { valid: verdict.valid });
-        }
-      }
+    if (known) {
+      verdicts.set(entry.id, true);
+      continue;
     }
 
-    // Anything the LLM could not judge goes to the free Wikipedia check.
-    const remaining = needsCheck.filter((entry) => !results.has(categoryKey(entry.category)));
+    const key = cacheKey(entry, letter);
+    const cached = verdictCache.get(key);
+    if (cached !== undefined) {
+      verdicts.set(entry.id, cached);
+      continue;
+    }
+
+    const pending = inFlight.get(key);
+    if (pending) {
+      shared.push({ entry, result: pending });
+      continue;
+    }
+
+    const created = defer();
+    inFlight.set(key, created.promise);
+    deferred.set(entry.id, created);
+    fresh.push(entry);
+  }
+
+  // 2. One model request for every uncached answer of the round.
+  if (fresh.length > 0) {
+    const llmVerdicts = await groqVerdicts(letter, fresh, startedAt + TOTAL_TIMEOUT_MS);
+
+    // 3. Whatever the model could not judge goes to the free Wikipedia search.
+    const remaining = fresh.filter((entry) => !llmVerdicts?.has(entry.id));
+    const wikiVerdicts = new Map<number, boolean>();
+
     if (remaining.length > 0) {
       const budget = Math.max(
-        500,
+        800,
         Math.min(WIKI_TIMEOUT_MS, TOTAL_TIMEOUT_MS - (Date.now() - startedAt)),
       );
-      for (const verdict of await wikiVerdicts(remaining, budget)) {
-        const key = categoryKey(verdict.category);
-        if (!results.has(key)) results.set(key, { valid: verdict.valid });
+      const perEntry = Math.max(900, Math.floor(budget / Math.max(1, remaining.length)));
+
+      // Sequential on purpose: Wikimedia rate-limits bursts.
+      for (const entry of remaining) {
+        if (Date.now() - startedAt > TOTAL_TIMEOUT_MS - 500) break;
+        const valid = await wikiVerdict(entry, Math.min(perEntry, WIKI_TIMEOUT_MS));
+        if (valid !== null) wikiVerdicts.set(entry.id, valid);
       }
+    }
+
+    for (const entry of fresh) {
+      const valid = llmVerdicts?.get(entry.id) ?? wikiVerdicts.get(entry.id) ?? null;
+      const key = cacheKey(entry, letter);
+      const created = deferred.get(entry.id);
+
+      if (valid !== null) {
+        verdicts.set(entry.id, valid);
+        remember(key, valid);
+        rememberVerdict(key, valid);
+      }
+
+      created?.resolve(valid);
+      inFlight.delete(key);
     }
   }
 
-  if (results.size === 0) {
+  // 4. Concurrent requests that asked for a word already being checked reuse it.
+  for (const { entry, result } of shared) {
+    const valid = await result;
+    if (valid !== null) verdicts.set(entry.id, valid);
+  }
+
+  if (verdicts.size === 0) {
     // Neither the LLM nor Wikipedia could run: the client marks the answers
     // as unverified rather than rejected.
     return unavailable();
   }
 
-  return NextResponse.json(
-    {
-      status: "verified",
-      results: Array.from(results, ([key, verdict]) => ({
-        category: display.get(key) ?? key,
-        valid: verdict.valid,
-      })),
-    },
-    { status: 200 },
-  );
+  const results: Verdict[] = [];
+  for (const entry of entries) {
+    const valid = verdicts.get(entry.id);
+    if (valid === undefined) continue;
+    results.push({ category: entry.category, answer: entry.normalized, valid });
+  }
+
+  return NextResponse.json({ status: "verified", results }, { status: 200 });
 }

@@ -1,6 +1,7 @@
 import { DAILY_CATEGORIES, POINTS, SPEED_BONUS } from "./constants";
 import { formatStopwatch } from "./daily";
 import { isDictionaryWord } from "./dictionary";
+import { verdictFor } from "./verifyClient";
 import { getStartingLetter, normalizeAnswer } from "./normalize";
 import { transliterate } from "./transliterate";
 import type {
@@ -174,7 +175,7 @@ export function applyVerification(
   const verdicted = answers.map((answer) => {
     if (!answer.needsVerification) return answer;
 
-    const verdict = verdicts?.get(answer.categoryId);
+    const verdict = verdictFor(verdicts, answer.categoryId, answer.normalized);
 
     if (!verdict || !verdict.valid) {
       return {

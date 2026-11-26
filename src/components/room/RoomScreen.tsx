@@ -19,7 +19,7 @@ import {
 import { STOP_SECONDS } from "@/lib/room/categories";
 import { countFilled, scoreRound } from "@/lib/room/scoring";
 import type { RoomCategory } from "@/lib/room/types";
-import { hasPendingAnswers, resolveSubmission } from "@/lib/room/verify";
+import { hasPendingAnswers, resolveSubmissions } from "@/lib/room/verify";
 import { useRoom } from "@/lib/room/useRoom";
 import { LobbyScreen } from "./LobbyScreen";
 import { PodiumScreen } from "./PodiumScreen";
@@ -154,22 +154,29 @@ export function RoomScreen({ code }: { code: string }) {
     void ensureMissingSubmissions(room, players, submissions);
   }, [isHost, players, room, submissions]);
 
-  // Dictionary + /api/verify verdicts, written back once per submission.
+  // Dictionary + one batched /api/verify request for the whole round, written
+  // back per submission. Firing one call per player × answer is what used to
+  // hit the free tier's rate limit and drop verdicts.
   useEffect(() => {
     if (!room || room.status !== "review" || !me) return;
 
-    for (const submission of submissions) {
-      if (submission.round !== room.round) continue;
-      if (!hasPendingAnswers(submission)) continue;
-      if (submission.clientId !== me.clientId && !isHost) continue;
-      if (verifiedRef.current.has(submission.id)) continue;
+    const batch = submissions.filter(
+      (submission) =>
+        submission.round === room.round &&
+        hasPendingAnswers(submission) &&
+        (submission.clientId === me.clientId || isHost) &&
+        !verifiedRef.current.has(submission.id),
+    );
+    if (batch.length === 0) return;
 
-      verifiedRef.current.add(submission.id);
-      void (async () => {
-        const next = await resolveSubmission(room, submission);
-        if (next) await updateSubmissionValidity(submission.id, next);
-      })();
-    }
+    for (const submission of batch) verifiedRef.current.add(submission.id);
+
+    void (async () => {
+      const resolved = await resolveSubmissions(room, batch);
+      for (const item of resolved) {
+        await updateSubmissionValidity(item.id, item.answers);
+      }
+    })();
   }, [isHost, me, room, submissions]);
 
   const scored = useMemo(() => {
