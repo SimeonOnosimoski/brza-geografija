@@ -57,7 +57,7 @@ export function DailyIntroScreen({ onStart }: DailyIntroScreenProps) {
   );
 
   return (
-    <div className="mx-auto flex min-h-dvh w-full max-w-md flex-col px-4 pt-8 pb-44">
+    <div className="mx-auto flex min-h-dvh w-full max-w-md flex-col px-4 pt-8 pb-44 md:max-w-3xl md:px-8 lg:max-w-5xl lg:pb-28">
       <header>
         <span className="inline-flex items-center rounded-full bg-ink px-3 py-1 text-[10px] font-bold tracking-[0.18em] text-paper uppercase">
           Дневен предизвик
@@ -117,7 +117,8 @@ export function DailyIntroScreen({ onStart }: DailyIntroScreenProps) {
         </section>
       ) : null}
 
-      <section className="mt-4 rounded-2xl border border-line bg-surface p-4">
+      <div className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-2 lg:items-start lg:gap-6">
+      <section className="rounded-2xl border border-line bg-surface p-4">
         <h2 className="text-sm font-bold">Како се игра</h2>
         <ul className="mt-2 space-y-1.5 text-sm leading-relaxed text-ink-soft">
           <li>Една буква, шест категории и стоперка.</li>
@@ -139,7 +140,7 @@ export function DailyIntroScreen({ onStart }: DailyIntroScreenProps) {
         </div>
       </section>
 
-      <section className="mt-4 rounded-2xl border border-line bg-surface p-4">
+      <section className="rounded-2xl border border-line bg-surface p-4">
         <div className="flex items-start justify-between gap-2">
           <div>
             <h2 className="text-sm font-bold">Играј со пријатели</h2>
@@ -155,7 +156,7 @@ export function DailyIntroScreen({ onStart }: DailyIntroScreenProps) {
       </section>
 
       {leaderboardEnabled ? (
-        <section className="mt-4 rounded-2xl border border-line bg-surface p-4">
+        <section className="rounded-2xl border border-line bg-surface p-4">
           <label
             htmlFor="nickname"
             className="flex items-baseline justify-between gap-2 text-[10px] font-bold tracking-[0.14em] text-ink-soft uppercase"
@@ -183,7 +184,7 @@ export function DailyIntroScreen({ onStart }: DailyIntroScreenProps) {
         </section>
       ) : null}
 
-      <section className="mt-4 rounded-2xl bg-ink p-4 text-paper">
+      <section className="rounded-2xl bg-ink p-4 text-paper">
         <h2 className="text-[10px] font-bold tracking-[0.14em] text-paper/60 uppercase">Поени</h2>
         <ul className="mt-2 grid grid-cols-2 gap-2 text-xs">
           <li>
@@ -205,9 +206,10 @@ export function DailyIntroScreen({ onStart }: DailyIntroScreenProps) {
           +5 под 01:30.
         </p>
       </section>
+      </div>
 
       <footer className="fixed inset-x-0 bottom-0 z-20 border-t border-line bg-paper/95 px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] backdrop-blur">
-        <div className="mx-auto w-full max-w-md">
+        <div className="mx-auto w-full max-w-md md:max-w-2xl lg:max-w-3xl">
           <button
             type="button"
             onClick={onStart}

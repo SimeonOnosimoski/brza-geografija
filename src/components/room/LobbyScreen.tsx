@@ -55,7 +55,9 @@ export function LobbyScreen({
   const canStart = players.length >= 2;
 
   return (
-    <div className="mx-auto flex min-h-dvh w-full max-w-md flex-col px-4 pt-6 pb-40">
+    <div className="mx-auto flex min-h-dvh w-full max-w-md flex-col px-4 pt-6 pb-40 md:max-w-3xl md:px-8 lg:max-w-5xl lg:pb-12">
+      <div className="lg:grid lg:grid-cols-2 lg:items-start lg:gap-6">
+      <div className="flex flex-col">
       <header>
         <p className="text-[10px] font-bold tracking-[0.18em] text-ink-soft uppercase">
           Соба во живо
@@ -111,7 +113,19 @@ export function LobbyScreen({
         ) : null}
       </section>
 
-      <section className="mt-3 rounded-2xl border border-line bg-surface p-3.5">
+      {/* On desktop the start action belongs to the left column, under the players. */}
+      <div className="mt-4 hidden lg:block">
+        <StartAction
+          isHost={isHost}
+          canStart={canStart}
+          starting={starting}
+          onStart={handleStart}
+        />
+      </div>
+      </div>
+
+      <div className="flex flex-col">
+      <section className="mt-3 rounded-2xl border border-line bg-surface p-3.5 lg:mt-0">
         <h2 className="text-[10px] font-bold tracking-[0.14em] text-ink-soft uppercase">
           Категории
         </h2>
@@ -180,33 +194,56 @@ export function LobbyScreen({
           Секоја рунда е нова буква, иста за сите во собата.
         </p>
       </section>
+      </div>
+      </div>
 
-      <footer className="fixed inset-x-0 bottom-0 z-20 border-t border-line bg-paper/95 px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] backdrop-blur">
-        <div className="mx-auto w-full max-w-md">
-          {isHost ? (
-            <>
-              <button
-                type="button"
-                onClick={handleStart}
-                disabled={!canStart || starting}
-                className="h-14 w-full rounded-2xl bg-accent px-4 text-[15px] font-bold text-white shadow-[0_6px_0_#3f2bb3] transition active:translate-y-0.5 active:shadow-[0_4px_0_#3f2bb3] disabled:bg-ink/25 disabled:shadow-none"
-              >
-                {starting ? "Се започнува…" : "Започни игра"}
-              </button>
-              <p className="mt-2 text-center text-[11px] text-ink-soft">
-                {canStart
-                  ? "Првата буква се открива веднаш по започнувањето."
-                  : "Чекаме уште барем еден играч."}
-              </p>
-            </>
-          ) : (
-            <p className="pb-1 text-center text-[12px] font-semibold text-ink-soft">
-              Чекаме домаќинот да ја започне играта…
-            </p>
-          )}
+      {/* Narrow screens keep the pinned action bar; it is hidden from lg up. */}
+      <footer className="fixed inset-x-0 bottom-0 z-20 border-t border-line bg-paper/95 px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] backdrop-blur lg:hidden">
+        <div className="mx-auto w-full max-w-md md:max-w-2xl">
+          <StartAction
+            isHost={isHost}
+            canStart={canStart}
+            starting={starting}
+            onStart={handleStart}
+          />
         </div>
       </footer>
     </div>
+  );
+}
+
+type StartActionProps = {
+  isHost: boolean;
+  canStart: boolean;
+  starting: boolean;
+  onStart: () => void | Promise<void>;
+};
+
+function StartAction({ isHost, canStart, starting, onStart }: StartActionProps) {
+  if (!isHost) {
+    return (
+      <p className="pb-1 text-center text-[12px] font-semibold text-ink-soft">
+        Чекаме домаќинот да ја започне играта…
+      </p>
+    );
+  }
+
+  return (
+    <>
+      <button
+        type="button"
+        onClick={() => void onStart()}
+        disabled={!canStart || starting}
+        className="h-14 w-full rounded-2xl bg-accent px-4 text-[15px] font-bold text-white shadow-[0_6px_0_#3f2bb3] transition active:translate-y-0.5 active:shadow-[0_4px_0_#3f2bb3] disabled:bg-ink/25 disabled:shadow-none"
+      >
+        {starting ? "Се започнува…" : "Започни игра"}
+      </button>
+      <p className="mt-2 text-center text-[11px] text-ink-soft">
+        {canStart
+          ? "Првата буква се открива веднаш по започнувањето."
+          : "Чекаме уште барем еден играч."}
+      </p>
+    </>
   );
 }
 

@@ -4,6 +4,9 @@ import type { RoomCategory } from "./types";
 /** The first player to press СТОП gives everyone this long to finish. */
 export const STOP_SECONDS = 10;
 
+/** How long the host may still swap the letter at the start of a round. */
+export const REROLL_WINDOW_MS = 10_000;
+
 export const MAX_CATEGORY_LENGTH = 30;
 export const CATEGORY_SLOTS = 6;
 export const ROUND_OPTIONS: readonly number[] = [3, 5, 7];

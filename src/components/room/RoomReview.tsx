@@ -27,7 +27,7 @@ export function RoomReview({ room, scored, isHost, onApprove, onNext }: RoomRevi
   const lastRound = room.round >= room.totalRounds;
 
   return (
-    <div className="mx-auto flex min-h-dvh w-full max-w-md flex-col px-4 pt-6 pb-40">
+    <div className="mx-auto flex min-h-dvh w-full max-w-md flex-col px-4 pt-6 pb-40 md:max-w-3xl md:px-8 lg:max-w-5xl">
       <header className="flex items-center gap-3">
         <LetterTile letter={room.letter ?? ""} />
         <div className="min-w-0">
@@ -61,7 +61,7 @@ export function RoomReview({ room, scored, isHost, onApprove, onNext }: RoomRevi
         </p>
       </section>
 
-      <div className="mt-4 space-y-3">
+      <div className="mt-4 grid grid-cols-1 gap-3 lg:grid-cols-2 lg:gap-4 lg:items-start">
         {scored.byCategory.map(({ category, answers }) => (
           <section key={category.slot} className="rounded-2xl border border-line bg-surface p-3.5">
             <h2 className="text-[10px] font-bold tracking-[0.12em] text-ink-soft uppercase">
@@ -97,7 +97,7 @@ export function RoomReview({ room, scored, isHost, onApprove, onNext }: RoomRevi
       </section>
 
       <footer className="fixed inset-x-0 bottom-0 z-20 border-t border-line bg-paper/95 px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] backdrop-blur">
-        <div className="mx-auto w-full max-w-md">
+        <div className="mx-auto w-full max-w-md md:max-w-2xl lg:max-w-3xl">
           {isHost ? (
             <>
               <button

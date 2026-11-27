@@ -9,6 +9,7 @@ import {
   ensureMissingSubmissions,
   normalizeRoomCode,
   pushProgress,
+  rerollLetter,
   restartRoom,
   setRoomStatus,
   startRoom,
@@ -18,7 +19,7 @@ import {
   updateRoomRounds,
   updateSubmissionValidity,
 } from "@/lib/room/api";
-import { STOP_SECONDS } from "@/lib/room/categories";
+import { REROLL_WINDOW_MS, STOP_SECONDS } from "@/lib/room/categories";
 import { countFilled, scoreRound } from "@/lib/room/scoring";
 import type { RoomCategory } from "@/lib/room/types";
 import { hasPendingAnswers, resolveSubmissions } from "@/lib/room/verify";
@@ -44,11 +45,13 @@ export function RoomScreen({ code }: { code: string }) {
   const { room, players, submissions, me } = snapshot;
   const isHost = Boolean(room && me && room.hostClientId === me.clientId);
 
-  // The draft is tagged with the round, so a new round simply reads as empty.
-  const [draft, setDraft] = useState<{ key: string; answers: Record<string, string> }>({
-    key: "",
-    answers: {},
-  });
+  // The draft is tagged with the round and the letter: a new round, or a
+  // re-rolled letter inside the same round, simply reads as empty again.
+  const [draft, setDraft] = useState<{
+    key: string;
+    letter: string | null;
+    answers: Record<string, string>;
+  }>({ key: "", letter: null, answers: {} });
   const [now, setNow] = useState(() => Date.now());
   /** Round key (id:round) whose answers this client already sent. */
   const [submittedRound, setSubmittedRound] = useState<string | null>(null);
@@ -63,8 +66,9 @@ export function RoomScreen({ code }: { code: string }) {
 
   const roundKey = room ? `${room.id}:${room.round}` : "";
   const answers = useMemo(
-    () => (draft.key === roundKey ? draft.answers : {}),
-    [draft, roundKey],
+    () =>
+      draft.key === roundKey && draft.letter === (room?.letter ?? null) ? draft.answers : {},
+    [draft, room?.letter, roundKey],
   );
 
   // Declared before the submit effect below, so the ref is already current
@@ -192,7 +196,22 @@ export function RoomScreen({ code }: { code: string }) {
   const handleAnswer = (slot: string, value: string) => {
     const next = { ...answers, [slot]: value };
     answersRef.current = next;
-    setDraft({ key: roundKey, answers: next });
+    setDraft({ key: roundKey, letter: room?.letter ?? null, answers: next });
+  };
+
+  /** Host: only in the first seconds, before anyone typed or stopped the clock. */
+  const canReroll = (() => {
+    if (!room || !isHost || room.status !== "playing") return false;
+    if (room.stopTriggeredBy !== null || room.stopDeadline !== null) return false;
+    if (!room.roundStartedAt) return false;
+    if (now - Date.parse(room.roundStartedAt) >= REROLL_WINDOW_MS) return false;
+    return !submissions.some((submission) => submission.round === room.round);
+  })();
+
+  const handleReroll = async () => {
+    if (!room) return;
+    await rerollLetter(room);
+    await refresh();
   };
 
   /** First СТОП!: my answers are sent and frozen, everyone else keeps typing. */
@@ -241,7 +260,7 @@ export function RoomScreen({ code }: { code: string }) {
     submittedRef.current = null;
     setSubmittedRound(null);
     closedRef.current = null;
-    await restartRoom(room.id);
+    await restartRoom(room);
     await refresh();
   };
 
@@ -327,6 +346,8 @@ export function RoomScreen({ code }: { code: string }) {
         answers={answers}
         now={now}
         hasSubmitted={hasSubmitted}
+        canReroll={canReroll}
+        onReroll={handleReroll}
         onAnswerChange={handleAnswer}
         onStop={handleStop}
         onSubmit={sendAnswers}

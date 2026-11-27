@@ -55,7 +55,7 @@ export function PlayScreen({ session, onAnswerChange, onFinish }: PlayScreenProp
   return (
     <div className="flex min-h-dvh flex-col">
       <header className="sticky top-0 z-20 border-b border-line bg-paper/90 backdrop-blur">
-        <div className="mx-auto flex w-full max-w-md items-center gap-3 px-4 py-3">
+        <div className="mx-auto flex w-full max-w-md items-center gap-3 px-4 py-3 md:max-w-3xl md:px-8 lg:max-w-5xl">
           <LetterTile letter={session.letter} size="sm" />
           <div className="min-w-0 flex-1">
             <div className="flex items-baseline justify-between gap-2">
@@ -79,13 +79,13 @@ export function PlayScreen({ session, onAnswerChange, onFinish }: PlayScreenProp
         </div>
       </header>
 
-      <main className="mx-auto w-full max-w-md flex-1 px-4 pt-4 pb-32">
+      <main className="mx-auto w-full max-w-md flex-1 px-4 pt-4 pb-32 md:max-w-3xl md:px-8 lg:max-w-5xl">
         <p className="mb-4 text-sm leading-relaxed text-ink-soft">
           Сите одговори започнуваат со буквата{" "}
           <span className="font-black text-ink">{session.letter}</span>.
         </p>
 
-        <div className="space-y-3">
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-2 md:gap-4">
           {DAILY_CATEGORIES.map((category, index) => (
             <AnswerField
               key={category.id}
@@ -103,7 +103,7 @@ export function PlayScreen({ session, onAnswerChange, onFinish }: PlayScreenProp
       </main>
 
       <footer className="fixed inset-x-0 bottom-0 z-20 border-t border-line bg-paper/95 px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] backdrop-blur">
-        <div className="mx-auto w-full max-w-md">
+        <div className="mx-auto w-full max-w-md md:max-w-2xl lg:max-w-3xl">
           <button
             type="button"
             onClick={onFinish}

@@ -1,5 +1,6 @@
 "use client";
 
+import { useState } from "react";
 import { AnswerField } from "@/components/game/AnswerField";
 import { LetterTile } from "@/components/game/LetterTile";
 import { cn } from "@/lib/cn";
@@ -15,6 +16,9 @@ type RoundScreenProps = {
   now: number;
   /** This player's answers are already in mp_submissions. */
   hasSubmitted: boolean;
+  /** Host only: still in the first seconds, nobody typed into the table yet. */
+  canReroll: boolean;
+  onReroll: () => Promise<void>;
   onAnswerChange: (slot: string, value: string) => void;
   onStop: () => void;
   /** „Завршив (Испрати)“ during someone else's countdown. */
@@ -28,10 +32,13 @@ export function RoundScreen({
   answers,
   now,
   hasSubmitted,
+  canReroll,
+  onReroll,
   onAnswerChange,
   onStop,
   onSubmit,
 }: RoundScreenProps) {
+  const [rerolling, setRerolling] = useState(false);
   const letter = room.letter ?? "";
   const startedAt = room.roundStartedAt ? Date.parse(room.roundStartedAt) : now;
   const deadline = room.stopDeadline ? Date.parse(room.stopDeadline) : null;
@@ -63,11 +70,28 @@ export function RoundScreen({
   return (
     <div className="flex min-h-dvh flex-col">
       <header className="sticky top-0 z-20 border-b border-line bg-paper/90 backdrop-blur">
-        <div className="mx-auto flex w-full max-w-md items-center gap-3 px-4 py-3">
+        <div className="mx-auto flex w-full max-w-md items-center gap-3 px-4 py-3 md:max-w-3xl md:px-8 lg:max-w-5xl">
           <LetterTile letter={letter} size="sm" />
+          {canReroll ? (
+            <button
+              type="button"
+              onClick={async () => {
+                setRerolling(true);
+                try {
+                  await onReroll();
+                } finally {
+                  setRerolling(false);
+                }
+              }}
+              disabled={rerolling}
+              className="h-9 shrink-0 rounded-xl border border-accent/40 bg-accent-soft px-2.5 text-[11px] font-bold text-accent transition active:translate-y-0.5 disabled:opacity-60"
+            >
+              🎲 Смени буква
+            </button>
+          ) : null}
           <div className="min-w-0 flex-1">
             <div className="flex items-baseline justify-between gap-2">
-              <p className="text-[11px] font-bold tracking-[0.12em] text-ink-soft uppercase">
+              <p className="truncate text-[11px] font-bold tracking-[0.12em] text-ink-soft uppercase">
                 Рунда {room.round}/{room.totalRounds} · {room.id}
               </p>
               <span className="font-mono text-base font-black tabular-nums text-ink">
@@ -97,7 +121,7 @@ export function RoundScreen({
         </div>
       </header>
 
-      <main className="mx-auto w-full max-w-md flex-1 px-4 pt-4 pb-32">
+      <main className="mx-auto w-full max-w-md flex-1 px-4 pt-4 pb-32 md:max-w-3xl md:px-8 lg:max-w-5xl">
         {countingDown ? (
           <div className="mb-4 rounded-2xl bg-flame px-3.5 py-3 text-white shadow-[0_4px_0_#a8430f]">
             <p className="text-sm font-bold">{stopper} стисна СТОП!</p>
@@ -129,7 +153,7 @@ export function RoundScreen({
           </p>
         )}
 
-        <div className={cn("space-y-3 transition", locked && "opacity-70")}>
+        <div className={cn("grid grid-cols-1 gap-3 transition md:grid-cols-2 md:gap-4", locked && "opacity-70")}>
           {room.categories.map((category, index) => (
             <AnswerField
               key={category.slot}
@@ -147,7 +171,7 @@ export function RoundScreen({
       </main>
 
       <footer className="fixed inset-x-0 bottom-0 z-20 border-t border-line bg-paper/95 px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] backdrop-blur">
-        <div className="mx-auto w-full max-w-md">
+        <div className="mx-auto w-full max-w-md md:max-w-2xl lg:max-w-3xl">
           {countingDown ? (
             <button
               type="button"

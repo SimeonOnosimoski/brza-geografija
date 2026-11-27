@@ -1,9 +1,9 @@
-import { DAILY_LETTERS } from "@/lib/game/constants";
 import { getStartingLetter, normalizeAnswer } from "@/lib/game/normalize";
 import { getSupabase, withTimeout } from "@/lib/game/supabase";
 import { transliterate } from "@/lib/game/transliterate";
 import { learnVerifiedWord } from "@/lib/game/verifiedWords";
 import { DEFAULT_ROOM_CATEGORIES, sanitizeCategories } from "./categories";
+import { REMATCH_USED_LETTERS, pickRoomLetter } from "./letters";
 import type {
   MpPlayer,
   MpRoom,
@@ -235,9 +235,7 @@ function createRoomCode(): string {
 }
 
 function pickLetter(used: readonly string[]): string {
-  const available = DAILY_LETTERS.filter((letter) => !used.includes(letter));
-  const pool = available.length > 0 ? available : DAILY_LETTERS;
-  return pool[Math.floor(Math.random() * pool.length)];
+  return pickRoomLetter(used);
 }
 
 async function addPlayer(code: string, clientId: string, nickname: string): Promise<ApiResult> {
@@ -356,6 +354,30 @@ export async function startRoom(room: MpRoom): Promise<ApiResult> {
   });
   if (!started.ok) return started;
 
+  await supabase.from(PLAYERS).update({ filled_count: 0, answers: {} }).eq("room_id", room.id);
+  return { ok: true };
+}
+
+/**
+ * Host: swap the letter during the first seconds of a round. The old letter
+ * stays in `used_letters`, so it does not come back inside this room.
+ */
+export async function rerollLetter(room: MpRoom): Promise<ApiResult> {
+  const supabase = getSupabase();
+  if (!supabase) return { ok: false, error: "off" };
+
+  const letter = pickRoomLetter(room.usedLetters);
+  const updated = await updateRoom(room.id, {
+    letter,
+    used_letters: [...room.usedLetters, letter],
+    // The 10 s re-roll window and the stopwatch both start over.
+    round_started_at: new Date().toISOString(),
+    stop_triggered_by: null,
+    stop_deadline: null,
+  });
+  if (!updated.ok) return updated;
+
+  // Everyone starts the new letter with empty fields.
   await supabase.from(PLAYERS).update({ filled_count: 0, answers: {} }).eq("room_id", room.id);
   return { ok: true };
 }
@@ -650,18 +672,20 @@ export async function advanceRoom(options: {
 }
 
 /** Host: back to the lobby with the same players and a clean score board. */
-export async function restartRoom(roomId: string): Promise<ApiResult> {
+export async function restartRoom(room: MpRoom): Promise<ApiResult> {
   const supabase = getSupabase();
   if (!supabase) return { ok: false, error: "off" };
 
-  await supabase.from(SUBMISSIONS).delete().eq("room_id", roomId);
-  await supabase.from(PLAYERS).update({ score: 0, filled_count: 0, answers: {} }).eq("room_id", roomId);
+  await supabase.from(SUBMISSIONS).delete().eq("room_id", room.id);
+  await supabase.from(PLAYERS).update({ score: 0, filled_count: 0, answers: {} }).eq("room_id", room.id);
 
-  return updateRoom(roomId, {
+  return updateRoom(room.id, {
     status: "lobby",
     round: 0,
     letter: null,
-    used_letters: [],
+    // A rematch keeps avoiding the letters of the games just played, until the
+    // alphabet is basically spent — then the room starts clean.
+    used_letters: room.usedLetters.length >= REMATCH_USED_LETTERS ? [] : room.usedLetters,
     round_started_at: null,
     stop_triggered_by: null,
     stop_deadline: null,

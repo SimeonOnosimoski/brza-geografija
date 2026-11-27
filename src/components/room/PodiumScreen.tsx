@@ -31,7 +31,7 @@ export function PodiumScreen({ room, players, me, isHost, onRestart }: PodiumScr
   ].join("\n");
 
   return (
-    <div className="mx-auto flex min-h-dvh w-full max-w-md flex-col px-4 pt-6 pb-40">
+    <div className="mx-auto flex min-h-dvh w-full max-w-md flex-col px-4 pt-6 pb-40 md:max-w-3xl md:px-8 lg:max-w-5xl">
       <header>
         <p className="text-[10px] font-bold tracking-[0.18em] text-ink-soft uppercase">
           Соба {room.id} · крај на играта
@@ -97,7 +97,7 @@ export function PodiumScreen({ room, players, me, isHost, onRestart }: PodiumScr
       </p>
 
       <footer className="fixed inset-x-0 bottom-0 z-20 border-t border-line bg-paper/95 px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] backdrop-blur">
-        <div className="mx-auto w-full max-w-md space-y-2">
+        <div className="mx-auto w-full max-w-md space-y-2 md:max-w-2xl lg:max-w-3xl">
           <ShareButton text={shareText} />
           {isHost ? (
             <button
