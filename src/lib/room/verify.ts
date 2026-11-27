@@ -1,6 +1,7 @@
 import { isDictionaryWord, isGenericAnswer } from "@/lib/game/dictionary";
 import { getStartingLetter, normalizeAnswer } from "@/lib/game/normalize";
 import { MIN_ANSWER_LENGTH } from "@/lib/game/scoring";
+import { findVerifiedWords, isLearned } from "@/lib/game/verifiedWords";
 import { requestVerification, verdictFor } from "@/lib/game/verifyClient";
 import type { MpRoom, MpSubmission, StoredAnswer } from "./types";
 
@@ -87,6 +88,30 @@ export async function resolveSubmissions(
 
   if (deduped.size === 0) return changed;
 
+  // Words a room already taught the game (public.verified_words) are accepted
+  // here, before anything is sent to /api/verify. Only the rest is batched.
+  const learnedSlots = new Set<string>();
+  const learned = await findVerifiedWords(Array.from(deduped.values()).map((item) => ({
+    category: item.category,
+    word: item.answer,
+  })));
+
+  if (learned.size > 0) {
+    for (const [submissionId, pending] of pendingBySubmission) {
+      const target = changed.find((item) => item.id === submissionId);
+      if (!target) continue;
+
+      for (const item of pending) {
+        if (!isLearned(learned, item.category, item.normalized)) continue;
+        target.answers[item.slot] = { ...target.answers[item.slot], valid: true };
+        learnedSlots.add(`${submissionId}\u0000${item.slot}`);
+        deduped.delete(`${item.category}\u0000${item.normalized}`);
+      }
+    }
+  }
+
+  if (deduped.size === 0) return changed;
+
   const verdicts = await requestVerification(letter, Array.from(deduped.values()));
   if (!verdicts) return changed;
 
@@ -97,6 +122,10 @@ export async function resolveSubmissions(
     if (!target) continue;
 
     for (const item of pending) {
+      // Already accepted from the learned word list; a missing verdict for the
+      // others must not undo it.
+      if (learnedSlots.has(`${submissionId}\u0000${item.slot}`)) continue;
+
       const verdict = verdictFor(verdicts, item.category, item.normalized);
       target.answers[item.slot] = {
         ...target.answers[item.slot],

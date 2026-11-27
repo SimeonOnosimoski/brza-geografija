@@ -3,6 +3,7 @@ import { DAILY_LETTERS } from "@/lib/game/constants";
 import { isDictionaryWord, isGenericAnswer } from "@/lib/game/dictionary";
 import { normalizeAnswer } from "@/lib/game/normalize";
 import { transliterate } from "@/lib/game/transliterate";
+import { findVerifiedWords, isLearned } from "@/lib/game/verifiedWords";
 import type { CategoryId } from "@/lib/game/types";
 
 /**
@@ -181,16 +182,34 @@ const LATIN_MAP: Readonly<Record<string, string>> = {
   х: "h",
   ц: "c",
   ч: "ch",
-  џ: "dj",
+  џ: "dzh",
   ш: "sh",
 };
 
-function latinize(value: string): string {
+/**
+ * Macedonian Cyrillic → Latin, so the model sees the word in the spelling an
+ * international encyclopedia or map uses: „Уланбатур“ → „Ulanbatur“,
+ * „Ѓорѓи“ → „Gjorgji“, „Џон“ → „Dzhon“. It is also the search term for the
+ * English Wikipedia, so a Macedonian transcription can still find its article.
+ */
+function cyrillicToLatin(value: string): string {
   let result = "";
-  for (const char of value.toLowerCase()) {
-    result += LATIN_MAP[char] ?? char;
+  for (const char of value.normalize("NFC")) {
+    const lower = char.toLowerCase();
+    const mapped = LATIN_MAP[lower];
+    if (!mapped) {
+      result += char;
+      continue;
+    }
+    // Keep the capitalisation of the original: „Скопје“ → „Skopje“.
+    result += char === lower ? mapped : mapped.charAt(0).toUpperCase() + mapped.slice(1);
   }
-  return result;
+  return result.replace(/\s+/g, " ").trim();
+}
+
+/** Lowercase Latin form, used where a search engine expects a plain term. */
+function latinize(value: string): string {
+  return cyrillicToLatin(value).toLowerCase();
 }
 
 /** The categories where an English search can confirm a Macedonian name. */
@@ -300,6 +319,14 @@ const CONTEXT_KEYWORDS: Record<string, readonly string[]> = {
     "овошје",
     "зеленчук",
     "зачин",
+    "слатка",
+    "слатко",
+    "кондиторск",
+    "печиво",
+    "пита",
+    "супа",
+    "салата",
+    "месно",
     "млеко",
     "млечен",
     "месо",
@@ -393,13 +420,14 @@ const SYSTEM_PROMPT = [
   "СЕКОГАШ ОДБИВАШ (valid: false):",
   "1. Самиот назив на категоријата или негова форма: за „Храна / Пијалак“ — „храна“, „пијалак“; за „Држава“ — „држава“; за „Град“ — „град“; за „Река“ — „река“; за „Животно“ — „животно“; за „Планина“ — „планина“; за „Растение“ — „растение“; за „Позната личност“ — „личност“, „позната личност“; за „Филм / Серија“ — „филм“, „серија“; за „Спорт / Клуб“ — „спорт“, „клуб“; за „Предмет“ — „предмет“; за „Бренд“ — „бренд“. Категоријата никогаш не е свој валиден одговор.",
   "2. Општи класни именки кога се бара конкретен пример: „птица“, „риба“, „инсект“, „цицач“, „влекач“, „водоземец“, „дрво“, „цвеќе“, „билка“, „овошје“, „зеленчук“, „јадење“, „состојка“, „актер“, „пејач“, „спортист“, „фудбалер“. Само конкретен претставник е валиден.",
-  "3. Придавки, глаголи, прилози, изрази од повеќе зборови, случајни фрази, бесмислени зборови, печатни грешки и сè што не започнува со буквата.",
+  "3. Придавки, глаголи, прилози, случајни фрази („црвената“, „трча“), бесмислени зборови, печатни грешки и сè што не започнува со буквата. ВИСТИНСКИТЕ имиња од повеќе зборови СЕ валидни: „Бела мечка“, „Црн Дрим“, „Шар Планина“, „Нови Сад“, „Голема Морава“.",
   "4. Вистински македонски збор сместен во погрешна категорија („Вардар“ за „Држава“ е невалиден).",
   "5. Множина: прифаќаш именка во ЕДНИНА или сопствено име. „Мечка“ е валидна, „Мечки“ не е; „Река“ е валидна, „Реки“ не е.",
   "6. Ако поимот е измислен, бесмислен или очигледно не постои, врати false. Но ако поимот е вистински и само не си сосема сигурен во точниот правопис, прифати го (види точки 7–9).",
   "7. ВИСТИНСКИ ПОИМИ И ВАРИЈАНТИ НА ПИШУВАЊЕ: секој вистински град, село, река, планина, држава, остров, животно или растение — и македонски и странски, и голем и мал — е валиден одговор. Никогаш не го одбивај затоа што местото е мало, малку познато или не си слушнал за него; ако тоа е вистинско населено место или вистински вид, одговорот е valid: true.",
   "8. СТРАНСКИ ИМИЊА ПРЕПИШАНИ ВО КИРИЛИЦА: странските сопствени имиња македонците ги пишуваат на повеќе начини и разликата НИКОГАШ не е причина за false кога поимот е вистински. Прифаќаш разлики во разделување („Уланбатор“ = „Улан Батор“, „Шриланка“ = „Шри Ланка“, „Новисад“ = „Нови Сад“, „Саопауло“ = „Сао Пауло“), во самогласки при транскрипција („Уланбатур“ = „Улан Батор“, „Аирес“ = „Ајрес“, „Буенос Аирес“ = „Буенос Ајрес“) и во согласки ч/ќ, џ/ѓ, љ/лј, њ/нј („Госпиќ“ = „Госпич“, „Пеќ“ = „Печ“, „Ѓаковица“ = „Ђаковица“, „Љубљана“ = „Лјубљана“). Ако препознаваш вистински град, држава, река или планина во одговорот, тој е valid: true дури и ако е една буква погрешно напишана.",
   "8а. Прифаќаш и македонски, и српски, и хрватски, и босански облик на истото име („Ниш“, „Чачак“, „Книн“, „Шибеник“, „Карловац“, „Загреб“, „Сараево“, „Подгорица“, „Тирана“, „Солун“).",
+  "8б. Секој одговор доаѓа и во латиница (полето latin). Латиницата е само помош за препознавање на меѓународното име и НЕ е причина за false: суди според кириличниот облик, а латиницата ти помага да препознаеш град, река, планина, држава, животно, растение, бренд, филм или личност што не си го поврзал веднаш.",
   "9. ПРИФАЌАШ СИТЕ ВИСТИНСКИ ПРЕТСТАВНИЦИ, без разлика на големина или слава: секое село, секоја рекичка, секој врв, секој вид птица, риба, инсект, цицач, влекач, водоземец, мекотел, рак, пајак и црв; секое дрво, цвеќе, билка, зачин, овошје, зеленчук и житарица. Само непостоечки или бесмислен збор е false.",
   "ЖИВОТНО: прифаќаш СЕКОЈ член на животинското царство — цицачи, птици (на пример „ној“, „страчка“, „славеј“, „штрк“, „орел“, „врапче“, „гулаб“), риби („сом“, „пастрмка“, „шаран“, „штука“, „крап“), инсекти („скакулец“, „стршлен“, „пчела“, „мравка“, „мува“, „пеперутка“), влекачи, водоземци („смок“, „жаба“, „гуштер“, „желка“), мекотели, ракови, пајаци и црви. Ако суштеството е животно, одговорот е валиден.",
   "РАСТЕНИЕ: прифаќаш дрвја, цвеќиња, билки, зачини, овошје, зеленчук и житарици (на пример „слива“, „спанаќ“, „сончоглед“, „смрека“, „шафран“, „јаболко“, „кромид“, „домат“, „пиперка“). Ако е растение, дел од растение или растителен производ што се нарекува растение, одговорот е валиден.",
@@ -408,6 +436,7 @@ const SYSTEM_PROMPT = [
   "РЕКА: прифаќаш реки, притоки и канали со краткото или целото име („Вардар“, „Голема Морава“, „Рио Гранде“).",
   "ПЛАНИНА: прифаќаш планини, планински масиви и нивни врвови, и со краткото и со целото име — „Шара“ и „Шар Планина“, „Пелистер“ и „Баба“, „Кораб“ и „Кораб Планина“. Прифаќаш и познат врв кога е очигледно дел од планината.",
   "СОБА ВО ЖИВО: категоријата може да биде и слободен македонски назив што домаќин го избрал за собата. За него важат истите строги правила: прифаќаш само конкретен, вистински поим што очигледно и припаѓа на таа категорија и започнува со буквата; називот на категоријата и општите класни именки се невалидни и тука.",
+  "ФЕР СУДИЈА: биди многу знаещ, но и фер. Прифаќаш секој вистински поим — и македонски, и балкански, и светски — без разлика дали е познат, мал, регионален или разговорен. Кога во одговорот препознаваш вистинско место, животно, растение, храна, личност, филм, бренд или клуб, одговорот е valid: true дури и ако правописот, разделувањето или транскрипцијата не се совпаѓаат точно со она што ти го знаеш. Одбиваш само: бесмислен или непостоечки збор, називот на самата категорија, општа класна именка, погрешна буква или очигледно погрешна категорија.",
   "ПОЗНАТА ЛИЧНОСТ: вистинска историска личност, славна личност, спортист, уметник, научник или јавна личност — име, презиме или препознатливо уметничко име („Тесла“, „Кирил“, „Моцарт“). „Личност“, „човек“ и „позната личност“ се невалидни.",
   "ФИЛМ / СЕРИЈА: наслов на вистински објавен филм или телевизиска серија („Титаник“, „Фауда“). „Филм“ и „Серија“ се невалидни.",
   "ХРАНА / ПИЈАЛАК: конкретно јадење, прехранбен производ, овошје, зеленчук, зачин или пијалак („сарма“, „сирење“, „сок“, „смути“). „Храна“ и „Пијалак“ се СЕКОГАШ невалидни.",
@@ -526,10 +555,12 @@ async function groqAttempt(
         category: entry.category,
         categoryName: CATEGORY_NAMES[entry.category] ?? entry.category,
         answer: entry.normalized,
+        latin: cyrillicToLatin(entry.normalized),
       })),
     ),
+    "Секој одговор има answer (кирилица) и latin (латинична транслитерација). Суди според кирилицата; латиницата само помага да го препознаеш меѓународното име.",
     "За секој одговор одлучи дали е вистински македонски збор или назив што припаѓа на наведената категорија и започнува со буквата.",
-    "Строго: прифати именка во еднина или конкретно сопствено име. Одбиј: множина („Мечки“), придавки, глаголи, изрази од повеќе зборови, самиот назив на категоријата и општи класни именки („храна“, „пијалак“, „птица“, „риба“, „дрво“, „овошје“, „актер“).",
+    "Строго: прифати именка во еднина или конкретно сопствено име. Одбиј: множина („Мечки“), придавки, глаголи, бесмислени фрази, самиот назив на категоријата и општи класни именки („храна“, „пијалак“, „птица“, „риба“, „дрво“, „овошје“, „актер“). Вистинските имиња од повеќе зборови („Бела мечка“, „Црн Дрим“, „Шар Планина“) СЕ валидни.",
     "ВАЖНО: не одбивај вистински поим само затоа што е мал или помалку познат. Секој вистински град, село, река, планина, држава, животно и растение е валиден, вклучително мали балкански места („Госпич“, „Книн“, „Чачак“, „Ниш“, „Печ“, „Бихаќ“, „Требиње“).",
     "Прифати варијанти на пишување со ч/ќ, џ/ѓ, љ/лј, њ/нј: „Госпиќ“ = „Госпич“, „Пеќ“ = „Печ“, „Ѓаковица“ = „Ђаковица“. Разликата во буквата не е причина за false кога поимот е вистински. Само измислен или бесмислен збор е false.",
     "Прифати странски имиња со различно разделување или транскрипција: „Уланбатор“ = „Улан Батор“, „Уланбатур“ = „Улан Батор“, „Шриланка“ = „Шри Ланка“, „Новисад“ = „Нови Сад“, „Саопауло“ = „Сао Пауло“, „Аирес“ = „Ајрес“. Ако во одговорот препознаваш вистинско место, валиден е дури и со една погрешна буква.",
@@ -1030,6 +1061,254 @@ async function customCategoryVerdict(
 }
 
 /* -------------------------------------------------------------------------- */
+/* Structured entity lookup: Wikidata                                         */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * Wikipedia search answers „is there an article about this?“; Wikidata answers
+ * „is this a *city* / *river* / *taxon*?“, which is what the category actually
+ * asks. It matters for the long tail: a small village with a one-line article,
+ * a Macedonian name that differs from the article title, or a taxon whose
+ * article is filed under its Latin name.
+ *
+ * Every check here is best-effort. `true` / `false` are verdicts, `null` means
+ * the lookup itself failed and the next stage should decide.
+ */
+const WIKIDATA_API = "https://www.wikidata.org/w/api.php";
+const WIKIDATA_TIMEOUT_MS = 2400;
+/** Wikidata's "Wikimedia disambiguation page" class. */
+const DISAMBIGUATION_QID = "Q4167410";
+
+type WikidataHit = { id?: string; label?: string; description?: string };
+type WikidataSnak = { mainsnak?: { datavalue?: { value?: { id?: string } | string } } };
+type WikidataEntity = {
+  id?: string;
+  claims?: Record<string, WikidataSnak[]>;
+  labels?: Record<string, { value?: string }>;
+  descriptions?: Record<string, { value?: string }>;
+};
+
+/** Wikidata classes (`P31`) and description words that satisfy a category. */
+type EntityMatch = { qids: ReadonlySet<string>; keywords: readonly string[] };
+
+const ENTITY_MATCHES: Record<string, EntityMatch> = {
+  drzava: {
+    qids: new Set(["Q6256", "Q3624078", "Q7275", "Q148837", "Q3024240", "Q133442"]),
+    keywords: ["country", "sovereign state", "republic", "kingdom", "principality"],
+  },
+  grad: {
+    // city, town, village, big city, human settlement, municipality, capital
+    qids: new Set(["Q515", "Q3957", "Q532", "Q1549591", "Q486972", "Q15284", "Q183342", "Q5119"]),
+    keywords: ["city", "town", "village", "municipality", "settlement", "capital"],
+  },
+  reka: {
+    // river, stream, watercourse
+    qids: new Set(["Q4022", "Q47521", "Q12280"]),
+    keywords: ["river", "stream", "watercourse", "tributary"],
+  },
+  planina: {
+    // mountain, hill, mountain range, peak
+    qids: new Set(["Q8502", "Q54050", "Q46831", "Q10966166"]),
+    keywords: ["mountain", "hill", "peak", "range", "massif"],
+  },
+  zivotno: {
+    // animal, taxon
+    qids: new Set(["Q729", "Q16521"]),
+    keywords: ["animal", "taxon", "species", "bird", "fish", "insect", "mammal", "reptile", "amphibian"],
+  },
+  rastenie: {
+    // plant, taxon
+    qids: new Set(["Q756", "Q16521"]),
+    keywords: ["plant", "taxon", "species", "tree", "flower", "shrub", "herb", "fruit"],
+  },
+};
+
+/** Free-text room categories that still name a known kind of thing. */
+const ENTITY_CONTEXT: ReadonlyArray<{ test: RegExp; match: EntityMatch }> = [
+  {
+    test: /личност|познат|славн/,
+    match: { qids: new Set(["Q5"]), keywords: ["human", "person", "politician", "actor", "singer", "writer"] },
+  },
+  {
+    test: /филм|сериј/,
+    match: {
+      qids: new Set(["Q11424", "Q5398426", "Q1261214", "Q24856"]),
+      keywords: ["film", "television series", "television programme"],
+    },
+  },
+  {
+    test: /храна|пијалак|јадење|десерт/,
+    match: {
+      qids: new Set(["Q2095", "Q746549", "Q40050", "Q26874972", "Q25403900"]),
+      keywords: [
+        "food",
+        "dish",
+        "drink",
+        "beverage",
+        "dessert",
+        "confection",
+        "pastry",
+        "cake",
+        "bread",
+        "sweet",
+        "snack",
+        "spice",
+        "soup",
+        "salad",
+        "cheese",
+        "fruit",
+        "vegetable",
+        "cereal",
+      ],
+    },
+  },
+  {
+    test: /бренд|марка|компаниј/,
+    match: {
+      qids: new Set(["Q431289", "Q4830453", "Q6881511", "Q891723"]),
+      keywords: ["brand", "trademark", "company", "business", "enterprise"],
+    },
+  },
+  {
+    test: /спорт|клуб|тим/,
+    match: {
+      qids: new Set(["Q847017", "Q4438121", "Q12973014"]),
+      keywords: ["sports club", "club", "team", "sport"],
+    },
+  },
+  {
+    test: /предмет|алат|уред/,
+    match: {
+      qids: new Set(["Q39546", "Q1183543", "Q210729"]),
+      keywords: ["tool", "device", "instrument", "implement", "machine"],
+    },
+  },
+];
+
+function entityMatch(category: string): EntityMatch | null {
+  const classic = ENTITY_MATCHES[category];
+  if (classic) return classic;
+
+  const key = normalizeTerm(category);
+  if (!key) return null;
+  return ENTITY_CONTEXT.find((entry) => entry.test.test(key))?.match ?? null;
+}
+
+async function wikidataSearch(
+  term: string,
+  language: string,
+  timeoutMs: number,
+): Promise<WikidataHit[] | null> {
+  const url = new URL(WIKIDATA_API);
+  url.searchParams.set("action", "wbsearchentities");
+  url.searchParams.set("format", "json");
+  url.searchParams.set("formatversion", "2");
+  url.searchParams.set("type", "item");
+  url.searchParams.set("language", language);
+  url.searchParams.set("uselang", language);
+  url.searchParams.set("limit", "3");
+  url.searchParams.set("search", term);
+
+  const data = await fetchJson<{ search?: WikidataHit[] }>(url.toString(), timeoutMs);
+  if (!data) return null;
+  return Array.isArray(data.search) ? data.search : [];
+}
+
+async function wikidataEntities(
+  ids: readonly string[],
+  timeoutMs: number,
+): Promise<Record<string, WikidataEntity> | null> {
+  const url = new URL(WIKIDATA_API);
+  url.searchParams.set("action", "wbgetentities");
+  url.searchParams.set("format", "json");
+  url.searchParams.set("formatversion", "2");
+  url.searchParams.set("props", "claims|labels|descriptions");
+  url.searchParams.set("languages", "mk|sr|hr|en");
+  url.searchParams.set("ids", ids.join("|"));
+
+  const data = await fetchJson<{ entities?: Record<string, WikidataEntity> }>(
+    url.toString(),
+    timeoutMs,
+  );
+  if (!data) return null;
+  return data.entities && typeof data.entities === "object" ? data.entities : null;
+}
+
+/** Instance-of (`P31`) ids of one entity. */
+function instanceOf(entity: WikidataEntity): string[] {
+  return (entity.claims?.P31 ?? [])
+    .map((snak) => snak.mainsnak?.datavalue?.value)
+    .map((value) => (value && typeof value === "object" ? value.id : undefined))
+    .filter((id): id is string => typeof id === "string");
+}
+
+/**
+ * Search Wikidata in Macedonian, then Serbian/Croatian spellings, then the
+ * Latin transliteration (English), and check the candidates' classes.
+ */
+async function wikidataVerdict(entry: Entry, timeoutMs: number): Promise<boolean | null> {
+  const match = entityMatch(entry.category);
+  if (!match) return null;
+
+  const terms: Array<{ term: string; language: string }> = [
+    { term: entry.normalized, language: "mk" },
+  ];
+  for (const variant of spellingVariants(entry.normalized).concat(spacingVariants(entry.normalized))) {
+    terms.push({ term: variant, language: "mk" });
+  }
+  const latin = cyrillicToLatin(entry.normalized);
+  if (latin && latin !== entry.normalized) terms.push({ term: latin, language: "en" });
+
+  const startedAt = Date.now();
+  const perRequest = Math.max(700, Math.min(WIKIDATA_TIMEOUT_MS, Math.floor(timeoutMs / 2)));
+  const ids: string[] = [];
+  let answered = false;
+
+  for (const item of terms.slice(0, 4)) {
+    if (Date.now() - startedAt > timeoutMs) break;
+
+    const hits = await wikidataSearch(item.term, item.language, perRequest);
+    if (hits === null) continue;
+    answered = true;
+
+    for (const hit of hits) {
+      if (typeof hit.id === "string" && !ids.includes(hit.id)) ids.push(hit.id);
+    }
+    if (ids.length >= 3) break;
+  }
+
+  if (!answered) return null;
+  if (ids.length === 0) return false;
+
+  const entities = await wikidataEntities(ids.slice(0, 3), perRequest);
+  if (!entities) return null;
+
+  let sawEntity = false;
+  for (const entity of Object.values(entities)) {
+    if (!entity || typeof entity !== "object") continue;
+    sawEntity = true;
+
+    const classes = instanceOf(entity);
+    // A disambiguation item names no single thing, so it proves nothing.
+    if (classes.includes(DISAMBIGUATION_QID)) continue;
+    if (classes.some((id) => match.qids.has(id))) return true;
+
+    // Fall back on the entity's own description, which is one short sentence
+    // such as "city in northern Serbia" or "species of bird".
+    const text = [
+      ...Object.values(entity.labels ?? {}).map((label) => label?.value ?? ""),
+      ...Object.values(entity.descriptions ?? {}).map((description) => description?.value ?? ""),
+    ]
+      .join(" ")
+      .toLowerCase();
+
+    if (match.keywords.some((keyword) => text.includes(keyword))) return true;
+  }
+
+  return sawEntity ? false : null;
+}
+
+/* -------------------------------------------------------------------------- */
 /* Verdict cache and in-flight deduplication                                  */
 /* -------------------------------------------------------------------------- */
 
@@ -1084,6 +1363,13 @@ export async function POST(request: Request) {
 
   // 1. Local rules and cache: no network for category tautologies, generic
   //    class nouns, dictionary words or a word this process already judged.
+  //    Words a room approved with „Одобри“ were stored in verified_words, so
+  //    they are accepted for everyone, in the daily challenge too.
+  const learned = await findVerifiedWords(
+    entries.map((entry) => ({ category: entry.category, word: entry.normalized })),
+    1500,
+  );
+
   const fresh: Entry[] = [];
   const shared: Array<{ entry: Entry; result: Promise<boolean | null> }> = [];
   const deferred = new Map<number, Deferred>();
@@ -1099,6 +1385,11 @@ export async function POST(request: Request) {
       isDictionaryWord(entry.category as CategoryId, normalizeAnswer(entry.answer));
 
     if (known) {
+      verdicts.set(entry.id, true);
+      continue;
+    }
+
+    if (isLearned(learned, entry.category, entry.normalized)) {
       verdicts.set(entry.id, true);
       continue;
     }
@@ -1126,7 +1417,23 @@ export async function POST(request: Request) {
   if (fresh.length > 0) {
     const llmVerdicts = await groqVerdicts(letter, fresh, startedAt + TOTAL_TIMEOUT_MS);
 
-    // 3. Whatever the model could not judge goes to the free Wikipedia search.
+    // 2b. The model rejected a real-looking word. Losing a point on a real
+    //     village or species is worse than one extra request, so a rejection is
+    //     double-checked against Wikidata's entity classes.
+    if (llmVerdicts) {
+      const contested = fresh.filter(
+        (entry) => llmVerdicts.get(entry.id) === false && entry.normalized.length >= 4,
+      );
+
+      for (const entry of contested) {
+        if (Date.now() - startedAt > TOTAL_TIMEOUT_MS - 1500) break;
+        const checked = await wikidataVerdict(entry, 1800);
+        if (checked === true) llmVerdicts.set(entry.id, true);
+      }
+    }
+
+    // 3. Whatever the model could not judge goes to Wikidata's entity check and
+    //    then to the free Wikipedia search.
     const remaining = fresh.filter((entry) => !llmVerdicts?.has(entry.id));
     const wikiVerdicts = new Map<number, boolean>();
 
@@ -1140,8 +1447,19 @@ export async function POST(request: Request) {
       // Sequential on purpose: Wikimedia rate-limits bursts.
       for (const entry of remaining) {
         if (Date.now() - startedAt > TOTAL_TIMEOUT_MS - 500) break;
+
+        const entity = await wikidataVerdict(
+          entry,
+          Math.min(WIKIDATA_TIMEOUT_MS, Math.max(800, Math.floor(perEntry / 2))),
+        );
+        if (entity === true) {
+          wikiVerdicts.set(entry.id, true);
+          continue;
+        }
+
         const valid = await wikiVerdict(entry, Math.min(perEntry, WIKI_TIMEOUT_MS));
         if (valid !== null) wikiVerdicts.set(entry.id, valid);
+        else if (entity === false) wikiVerdicts.set(entry.id, false);
       }
     }
 

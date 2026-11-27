@@ -206,6 +206,71 @@ grant select, insert, update, delete
   on public.mp_rooms, public.mp_players, public.mp_submissions
   to anon, authenticated;
 
+/* -------------------------------------------------------------------------- */
+/* Самоучење на зборови (verified_words)                                      */
+/* -------------------------------------------------------------------------- */
+-- A word the room approved with „Одобри“ is stored here and accepted straight
+-- away from then on, in multiplayer AND in the daily challenge: the category
+-- is stored as a canonical key ("Држава" and "drzava" both become "drzava",
+-- a room's custom name stays as trimmed lowercase text).
+--
+-- approvals_count is the trust counter: a room of 3+ players writes 2 at once,
+-- a two-player room writes 1 and only a second approval sets verified = true.
+create table if not exists public.verified_words (
+  id uuid primary key default gen_random_uuid(),
+  -- Canonical category key: drzava / grad / reka / planina / rastenie /
+  -- zivotno, or the trimmed lowercase custom category name.
+  category text not null,
+  -- Normalized word (lowercase, no punctuation); spaces are significant, the
+  -- app also checks the space-collapsed form.
+  normalized_word text not null,
+  -- The word as the player typed it, for display and for the letter check.
+  display_word text not null,
+  letter text not null,
+  approvals_count integer not null default 0,
+  verified boolean not null default false,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+
+  constraint verified_words_category_word_key unique (category, normalized_word),
+  constraint verified_words_category_length check (char_length(category) between 1 and 60),
+  constraint verified_words_word_length check (char_length(normalized_word) between 2 and 60),
+  constraint verified_words_letter_length check (char_length(letter) = 1),
+  constraint verified_words_approvals_range check (approvals_count between 0 and 100)
+);
+
+-- Covers every lookup: "is (category, word) verified?".
+create index if not exists verified_words_lookup_idx
+  on public.verified_words (category, normalized_word);
+
+create index if not exists verified_words_pending_idx
+  on public.verified_words (approvals_count)
+  where verified = false;
+
+alter table public.verified_words enable row level security;
+
+-- The word list is public knowledge, like the rest of the game data.
+drop policy if exists "Verified words are public" on public.verified_words;
+create policy "Verified words are public"
+  on public.verified_words
+  for select
+  using (true);
+
+drop policy if exists "Players add verified words" on public.verified_words;
+create policy "Players add verified words"
+  on public.verified_words
+  for insert
+  with check (true);
+
+drop policy if exists "Players raise the approval count" on public.verified_words;
+create policy "Players raise the approval count"
+  on public.verified_words
+  for update
+  using (true)
+  with check (true);
+
+grant select, insert, update on public.verified_words to anon, authenticated;
+
 -- Realtime: the room screen subscribes to these three tables.
 do $$
 begin

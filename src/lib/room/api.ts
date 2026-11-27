@@ -1,7 +1,8 @@
 import { DAILY_LETTERS } from "@/lib/game/constants";
-import { normalizeAnswer } from "@/lib/game/normalize";
+import { getStartingLetter, normalizeAnswer } from "@/lib/game/normalize";
 import { getSupabase, withTimeout } from "@/lib/game/supabase";
 import { transliterate } from "@/lib/game/transliterate";
+import { learnVerifiedWord } from "@/lib/game/verifiedWords";
 import { DEFAULT_ROOM_CATEGORIES, sanitizeCategories } from "./categories";
 import type {
   MpPlayer,
@@ -505,6 +506,12 @@ export async function updateSubmissionValidity(
 /**
  * Community vote: one more „Одобри“ on exactly one answer of a submission.
  * The stored votes are read first, so the other categories are never touched.
+ *
+ * Once the vote actually approves the answer, the word is stored in
+ * public.verified_words: from then on the same word is accepted everywhere
+ * without asking the checker again. Two-player rooms need a second approval
+ * (in this or a later round) before the word becomes permanent, so one prank
+ * vote cannot poison the list.
  */
 export async function approveAnswer(
   submissionId: string,
@@ -515,17 +522,81 @@ export async function approveAnswer(
   if (!supabase) return;
 
   const current = await withTimeout(
-    supabase.from(SUBMISSIONS).select("approvals").eq("id", submissionId).maybeSingle(),
+    supabase
+      .from(SUBMISSIONS)
+      .select("approvals, answers, room_id")
+      .eq("id", submissionId)
+      .maybeSingle(),
   );
 
-  const votes = approvalVotes(current?.data?.approvals);
+  if (!current?.data) return;
+
+  const votes = approvalVotes(current.data.approvals);
   const voters = votes[slot] ?? [];
   if (voters.includes(clientId)) return;
 
+  const nextVotes = { ...votes, [slot]: [...voters, clientId] };
+
   await supabase
     .from(SUBMISSIONS)
-    .update({ approvals: { ...votes, [slot]: [...voters, clientId] } })
+    .update({ approvals: nextVotes })
     .eq("id", submissionId);
+
+  await learnFromApproval({
+    roomId: textValue(current.data.room_id),
+    answers: current.data.answers,
+    slot,
+    votes: nextVotes[slot] ?? [],
+  });
+}
+
+/** Learn a word once the room's votes actually approve it. */
+async function learnFromApproval(options: {
+  roomId: string;
+  answers: unknown;
+  slot: string;
+  votes: readonly string[];
+}): Promise<void> {
+  const { roomId, answers, slot, votes } = options;
+  const supabase = getSupabase();
+  if (!supabase || !roomId) return;
+
+  const answer = storedAnswers(answers)[slot];
+  if (!answer) return;
+
+  const roster = await withTimeout(
+    supabase.from(PLAYERS).select("client_id").eq("room_id", roomId),
+  );
+  const playerCount = Array.isArray(roster?.data) ? roster.data.length : 0;
+  if (playerCount < 2) return;
+
+  // Strict majority of the other players, the same rule the review table uses.
+  const needed = Math.floor((playerCount - 1) / 2) + 1;
+  if (votes.length < needed) return;
+
+  const roomResult = await withTimeout(
+    supabase.from(ROOMS).select("letter, categories").eq("id", roomId).maybeSingle(),
+  );
+  if (!roomResult?.data) return;
+
+  const letter = textValue(roomResult.data.letter);
+  if (letter && getStartingLetter(answer.text) !== letter) return;
+
+  const category = sanitizeCategories(roomResult.data.categories).find(
+    (item) => String(item.slot) === slot,
+  );
+  if (!category) return;
+
+  await learnVerifiedWord({
+    // The canonical id for a classic category, the host's own name otherwise.
+    category: category.classicId ?? category.name,
+    word: answer.normalized || normalizeAnswer(answer.text),
+    display: answer.text,
+    letter,
+    // A room of 3+ players vouches with two approvals at once; a two-player
+    // room needs the word approved again before it becomes permanent.
+    weight: playerCount >= 3 ? 2 : 1,
+  });
 }
 
 /** Host: bank the round, then move to the next round or the podium. */
