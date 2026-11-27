@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getPlayerProfile } from "@/lib/game/player";
 import { getSupabase } from "@/lib/game/supabase";
-import { fetchRoomState } from "./api";
+import { ROOM_CODE_LENGTH, fetchRoomState, normalizeRoomCode } from "./api";
 import type { MpPlayer, MpRoom, MpSubmission } from "./types";
 
 export type RoomLoadStatus =
@@ -34,9 +34,14 @@ const EMPTY: Omit<RoomSnapshot, "status"> = {
  * One room, kept fresh by Supabase Realtime with a 3-second poll behind it
  * (realtime can drop on mobile networks without telling the page).
  */
-export function useRoom(code: string) {
+export function useRoom(rawCode: string) {
+  // Whatever the link contained, the room is addressed by its canonical code.
+  const code = normalizeRoomCode(rawCode);
+  const valid = code.length === ROOM_CODE_LENGTH;
+
   const [snapshot, setSnapshot] = useState<RoomSnapshot>({ status: "loading", ...EMPTY });
-  // Read once per mount; empty during server rendering.
+  // Generated and persisted on the first client render — before the nickname
+  // gate or joinRoom can run — and empty only during server rendering.
   const [clientId] = useState(() =>
     typeof window === "undefined" ? "" : getPlayerProfile().id,
   );
@@ -46,7 +51,7 @@ export function useRoom(code: string) {
   const reloadTimer = useRef<number | null>(null);
 
   const refresh = useCallback(async () => {
-    if (!code || busy.current) return;
+    if (!valid || !clientId || busy.current) return;
     busy.current = true;
 
     try {
@@ -70,7 +75,7 @@ export function useRoom(code: string) {
     } finally {
       busy.current = false;
     }
-  }, [code, clientId]);
+  }, [clientId, code, valid]);
 
   useEffect(() => {
     alive.current = true;
@@ -85,7 +90,7 @@ export function useRoom(code: string) {
 
   useEffect(() => {
     const supabase = getSupabase();
-    if (!supabase || !code) return;
+    if (!supabase || !valid) return;
 
     const schedule = () => {
       if (reloadTimer.current !== null) window.clearTimeout(reloadTimer.current);
@@ -115,7 +120,7 @@ export function useRoom(code: string) {
       if (reloadTimer.current !== null) window.clearTimeout(reloadTimer.current);
       void supabase.removeChannel(channel);
     };
-  }, [code, refresh]);
+  }, [code, refresh, valid]);
 
   return { snapshot, clientId, refresh };
 }

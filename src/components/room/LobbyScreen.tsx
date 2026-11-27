@@ -35,7 +35,10 @@ export function LobbyScreen({
   const [starting, setStarting] = useState(false);
 
   const handleCopy = async () => {
-    const ok = await copyToClipboard(window.location.href);
+    // Always the live origin and the canonical uppercase code — never whatever
+    // case the current tab happens to show.
+    const url = `${window.location.origin}/room/${room.id.toUpperCase()}`;
+    const ok = await copyToClipboard(url);
     if (!ok) return;
     setCopied(true);
     window.setTimeout(() => setCopied(false), 2200);

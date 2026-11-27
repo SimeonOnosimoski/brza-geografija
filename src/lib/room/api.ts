@@ -178,11 +178,16 @@ function toSubmission(row: Row): MpSubmission {
 }
 
 export async function fetchRoomState(
-  code: string,
+  rawCode: string,
   clientId: string,
 ): Promise<RoomData | "off" | "error" | "unconfigured" | null> {
   const supabase = getSupabase();
   if (!supabase) return "off";
+
+  // Shared links arrive in lowercase (Viber, Messenger) and with stray
+  // characters; the database only ever stores the uppercase 5-character code.
+  const code = normalizeRoomCode(rawCode);
+  if (code.length !== ROOM_CODE_LENGTH) return null;
 
   const bundle = await withTimeout(
     Promise.all([
@@ -286,12 +291,15 @@ export async function createRoom(nickname: string, clientId: string): Promise<Ap
 
 /** Join by code. Rejoining an existing membership only refreshes the nickname. */
 export async function joinRoom(
-  code: string,
+  rawCode: string,
   clientId: string,
   nickname: string,
 ): Promise<ApiResult> {
   const supabase = getSupabase();
   if (!supabase) return { ok: false, error: "off" };
+
+  const code = normalizeRoomCode(rawCode);
+  if (code.length !== ROOM_CODE_LENGTH) return { ok: false, error: "not-found" };
 
   const room = await withTimeout(
     supabase.from(ROOMS).select("id, status").eq("id", code).maybeSingle(),

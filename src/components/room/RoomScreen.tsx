@@ -3,9 +3,11 @@
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  ROOM_CODE_LENGTH,
   advanceRoom,
   approveAnswer,
   ensureMissingSubmissions,
+  normalizeRoomCode,
   pushProgress,
   restartRoom,
   setRoomStatus,
@@ -35,7 +37,10 @@ import { RoundScreen } from "./RoundScreen";
  * component only keeps the local answer draft and a copy of the room.
  */
 export function RoomScreen({ code }: { code: string }) {
-  const { snapshot, refresh } = useRoom(code);
+  // A link may be lowercase or padded; everything below uses the canonical code.
+  const roomCode = normalizeRoomCode(code);
+  const validCode = roomCode.length === ROOM_CODE_LENGTH;
+  const { snapshot, refresh } = useRoom(roomCode);
   const { room, players, submissions, me } = snapshot;
   const isHost = Boolean(room && me && room.hostClientId === me.clientId);
 
@@ -258,11 +263,11 @@ export function RoomScreen({ code }: { code: string }) {
     );
   }
 
-  if (snapshot.status === "missing" || !code) {
+  if (snapshot.status === "missing" || !validCode) {
     return (
       <RoomNotice
-        title="Нема таква соба"
-        text="Провери го кодот од линкот — собата можеби е избришана или кодот е погрешно препознаен."
+        title="Собата не постои или веќе завршила"
+        text="Провери го кодот од линкот. Собата можеби е избришана или играта во неа веќе завршила — прашај го домаќинот за нов линк."
       />
     );
   }
@@ -285,6 +290,17 @@ export function RoomScreen({ code }: { code: string }) {
   }
 
   if (!me) {
+    // A finished room can still be read from the database, but a newcomer has
+    // nothing to do there: joining would just land on someone else's podium.
+    if (room.status === "finished") {
+      return (
+        <RoomNotice
+          title="Собата не постои или веќе завршила"
+          text="Оваа игра веќе заврши. Барај нов линк од домаќинот за нова игра."
+        />
+      );
+    }
+
     return <RoomGate code={room.id} onJoined={refresh} />;
   }
 
@@ -351,7 +367,7 @@ function RoomNotice({ title, text }: { title: string; text: string }) {
           href="/"
           className="mt-4 inline-flex h-11 items-center rounded-xl bg-accent px-4 text-sm font-bold text-white"
         >
-          Кон дневниот предизвик
+          Назад на почетна
         </Link>
       </div>
     </div>
