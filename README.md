@@ -5,7 +5,7 @@ You get one letter and six categories (country, city, river, mountain, plant, an
 the stopwatch to fill them in. There is a **daily challenge** that is the same for everyone, and
 **multiplayer rooms** where friends play live rounds against each other.
 
-Built with Next.js 16 (App Router), React 19, TypeScript, Tailwind CSS 4 and Supabase.
+**Tech stack:** Next.js 16 (App Router), React 19, TypeScript, Tailwind CSS 4, Supabase
 The UI is in Macedonian (Cyrillic).
 
 ## Features
@@ -106,4 +106,5 @@ Without a Groq key the checker falls back to the dictionary and Wikipedia.
   but it is not suitable for anything with real stakes.
 - Word checking relies on a free LLM tier and Wikipedia, so it can occasionally accept a wrong
   word or reject a correct one. This is what the room approval vote is for.
+- The answer-checking endpoint has no rate limit.
 - No automated tests yet.
