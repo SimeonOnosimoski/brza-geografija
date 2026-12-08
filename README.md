@@ -1,36 +1,109 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Брза географија
 
-## Getting Started
+A daily word game in Macedonian, in the style of *Scattergories* / "Name, Place, Animal, Thing".
+You get one letter and six categories (country, city, river, mountain, plant, animal) and race
+the stopwatch to fill them in. There is a **daily challenge** that is the same for everyone, and
+**multiplayer rooms** where friends play live rounds against each other.
 
-First, run the development server:
+Built with Next.js 16 (App Router), React 19, TypeScript, Tailwind CSS 4 and Supabase.
+The UI is in Macedonian (Cyrillic).
 
-```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+## Features
+
+- **Daily challenge.** One letter and six fixed categories per day, the same for all players
+  (day boundary in the `Europe/Skopje` timezone). Letters that are hard to start words with
+  (Ѓ, Ѕ, Љ, Њ, Ќ, Џ) are never drawn. Results can be shared as an emoji grid.
+- **Daily leaderboard**, ranked by score and then by time.
+- **Multiplayer rooms.** Create a room, share a 5-character code, pick 3, 5 or 7 rounds and
+  customise the last categories. When one player presses СТОП the others get 10 seconds to
+  finish. Answers are revealed together and players can vote to approve answers the checker rejected.
+- **Answer checking without a paid service.** See [How answers are verified](#how-answers-are-verified).
+- Can be added to a phone's home screen (web app manifest and icons). Progress is stored locally on the device. There is no service worker, so it does not work offline.
+
+## Scoring
+
+Daily challenge (per answer): **10** points for a valid answer, **5** if you reuse a word you
+already used in another category, **0** otherwise. A perfect 6/6 round earns a speed bonus:
+**+10** under 60 seconds, **+5** under 90 seconds.
+
+Multiplayer round (per answer): **20** if you are the only player with a valid answer in that
+category, **10** if the answer is valid and unique among the players' answers, **5** if another
+player wrote the same word, **0** for empty, wrong-letter or rejected answers.
+
+## How answers are verified
+
+An answer has to start with the round's letter and be at least two letters long. Then it is
+checked in layers, cheapest first:
+
+1. A small local dictionary and a cache of words verified earlier (shared through Supabase).
+2. An LLM check through the Groq free tier (OpenAI-compatible API), used when `GROQ_API_KEY`
+   is set. All answers of a round are sent in **one** request, so a room of eight players costs
+   one call instead of forty.
+3. If the LLM is unavailable, a fallback search on Macedonian, Serbian, Croatian and English
+   Wikipedia / Wikidata.
+4. If nothing could run, the answer is marked *unverified* and is not penalised.
+
+Verdicts are cached per (category, letter, answer), and concurrent requests for the same word
+share one lookup. The check lives in `src/app/api/verify/route.ts`; the client side is in
+`src/lib/game/verifyClient.ts`.
+
+## Project structure
+
+```
+src/
+  app/
+    page.tsx                  Daily challenge page
+    room/[code]/page.tsx      Multiplayer room page
+    api/verify/route.ts       Answer verification endpoint (Groq + Wikipedia)
+  components/
+    game/                     Daily game screens (intro, play, review, leaderboard, share)
+    room/                     Multiplayer screens (lobby, round, review, podium)
+  hooks/                      useDailyChallenge, useLeaderboard, useStopwatch, ...
+  lib/
+    game/                     Daily logic: letters, scoring, normalisation,
+                              transliteration, dictionary, local storage, leaderboard
+    room/                     Multiplayer logic: room API, scoring, letters, useRoom hook
+supabase/schema.sql           Tables, row level security policies
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+## Running it locally
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+Requires Node.js 20+.
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+```bash
+npm install
+cp .env.example .env.local   # fill in what you have, everything is optional
+npm run dev                  # http://localhost:3000
+```
 
-## Learn More
+Other scripts: `npm run build`, `npm run start`, `npm run lint`.
 
-To learn more about Next.js, take a look at the following resources:
+### Environment variables
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+| Variable | Needed for | Notes |
+| --- | --- | --- |
+| `NEXT_PUBLIC_SUPABASE_URL` | Leaderboard and multiplayer rooms | From your Supabase project settings |
+| `NEXT_PUBLIC_SUPABASE_ANON_KEY` | Leaderboard and multiplayer rooms | Public by design, protected by RLS |
+| `GROQ_API_KEY` | LLM answer checking | Server-side only, never sent to the browser |
+| `GROQ_MODEL` | Optional | Defaults to `openai/gpt-oss-120b` |
+| `NEXT_PUBLIC_SITE_URL` | Optional | Used for metadata, defaults to `http://localhost:3000` |
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+Without Supabase the daily game still works locally, just without the leaderboard and rooms.
+Without a Groq key the checker falls back to the dictionary and Wikipedia.
 
-## Deploy on Vercel
+### Setting up Supabase
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+1. Create a project at [supabase.com](https://supabase.com).
+2. Open **SQL Editor**, paste `supabase/schema.sql` and run it once.
+3. Copy the project URL and anon key into `.env.local`.
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+## Known limitations
+
+- The game has no accounts. A player is an anonymous id stored in `localStorage`, so the
+  leaderboard can be gamed by clearing storage or editing requests.
+- The row level security policies for multiplayer rooms are intentionally permissive (anyone
+  with a room code can update that room). That is acceptable for a casual game between friends,
+  but it is not suitable for anything with real stakes.
+- Word checking relies on a free LLM tier and Wikipedia, so it can occasionally accept a wrong
+  word or reject a correct one. This is what the room approval vote is for.
+- No automated tests yet.
