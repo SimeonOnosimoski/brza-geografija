@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { DAILY_LETTERS } from "@/lib/game/constants";
 import { isDictionaryWord, isGenericAnswer } from "@/lib/game/dictionary";
 import { normalizeAnswer } from "@/lib/game/normalize";
+import { clientKey, rateLimited } from "@/lib/rateLimit";
 import { transliterate } from "@/lib/game/transliterate";
 import { findVerifiedWords, isLearned } from "@/lib/game/verifiedWords";
 import type { CategoryId } from "@/lib/game/types";
@@ -1324,6 +1325,10 @@ function remember(key: string, valid: boolean): void {
 /* -------------------------------------------------------------------------- */
 
 export async function POST(request: Request) {
+  if (rateLimited(`verify:${clientKey(request)}`, 30, 60_000)) {
+    return NextResponse.json({ error: "rate-limited" }, { status: 429, headers: { "Retry-After": "60" } });
+  }
+
   let body: unknown;
   try {
     body = await request.json();
