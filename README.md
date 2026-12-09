@@ -134,11 +134,10 @@ Without a Groq key the checker falls back to the dictionary and Wikipedia.
   but it is not suitable for anything with real stakes.
 - Word checking relies on a free LLM tier and Wikipedia, so it can occasionally accept a wrong
   word or reject a correct one. This is what the room approval vote is for.
-- The answer-checking endpoint has no rate limit. `POST /api/verify` is public, accepts up to 60
-  entries per request, and each uncached entry can trigger up to three Groq model attempts plus
-  a Wikimedia fan-out. Random answers never hit the verdict cache, so a script can run up
-  unbounded Groq spend and get this server's IP rate-limited by Wikimedia. Add a per-IP limit at
-  the edge (Vercel/Cloudflare) before putting this on a public domain.
+- The answer-checking endpoint has only a basic in-memory limit (30 requests/minute per client IP,
+  `src/lib/rateLimit.ts`). It resets on serverless cold starts and is not shared between instances, and each
+  request can carry up to 60 entries that may trigger Groq and Wikimedia lookups. Add a real limit at the
+  edge (Vercel/Cloudflare) before putting this on a public domain.
 - **`verified_words` can be poisoned.** The table's UPDATE policy is `using (true)`, so any
   client holding the anon key can `PATCH` a row to `verified = true`. The approval counter in
   `src/lib/game/verifiedWords.ts` is client-side only and does not gate that write. Since
