@@ -785,23 +785,8 @@ function summaryUrl(host: string, term: string): string {
   return `${host}/api/rest_v1/page/summary/${encodeURIComponent(term.replace(/ /g, "_"))}`;
 }
 
-/**
- * Players repeat the same answers all day, so verdicts are kept in memory.
- * Wikimedia rate-limits per IP and every player shares this server's IP.
- */
-const wikiCache = new Map<string, boolean>();
-const WIKI_CACHE_LIMIT = 2000;
-
 function cacheKey(entry: Entry, letter: string): string {
   return `${entry.category}\u0000${letter}\u0000${entry.normalized}`;
-}
-
-function rememberVerdict(key: string, valid: boolean): void {
-  if (wikiCache.size >= WIKI_CACHE_LIMIT) {
-    const oldest = wikiCache.keys().next();
-    if (!oldest.done) wikiCache.delete(oldest.value);
-  }
-  wikiCache.set(key, valid);
 }
 
 async function fetchJson<T>(
@@ -1471,7 +1456,6 @@ export async function POST(request: Request) {
       if (valid !== null) {
         verdicts.set(entry.id, valid);
         remember(key, valid);
-        rememberVerdict(key, valid);
       }
 
       created?.resolve(valid);

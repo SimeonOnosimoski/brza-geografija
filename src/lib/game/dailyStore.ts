@@ -188,12 +188,3 @@ export function finishChallenge(): void {
   persistNow(finished);
   beginVerification(finished);
 }
-
-/** Test/development helper: forget the in-memory session. */
-export function resetStoreForTests(): void {
-  verificationToken += 1;
-  submissionToken += 1;
-  snapshot = SERVER_SNAPSHOT;
-  hydrated = false;
-  listeners.clear();
-}

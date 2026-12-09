@@ -35,7 +35,7 @@ player wrote the same word, **0** for empty, wrong-letter or rejected answers.
 An answer has to start with the round's letter and be at least two letters long. Then it is
 checked in layers, cheapest first:
 
-1. A small local dictionary and a cache of words verified earlier (shared through Supabase).
+1. A ~3,500-entry local dictionary and a cache of words verified earlier (shared through Supabase).
 2. An LLM check through the Groq free tier (OpenAI-compatible API), used when `GROQ_API_KEY`
    is set. All answers of a round are sent in **one** request, so a room of eight players costs
    one call instead of forty.
@@ -46,6 +46,34 @@ checked in layers, cheapest first:
 Verdicts are cached per (category, letter, answer), and concurrent requests for the same word
 share one lookup. The check lives in `src/app/api/verify/route.ts`; the client side is in
 `src/lib/game/verifyClient.ts`.
+
+## Data flow
+
+```
+  browser (game/ or room/ screens)
+        │
+        │  1. local dictionary hit?  ──yes──► score immediately
+        │        │no
+        │  2. verified_words (Supabase) hit? ──yes──► score
+        │        │no
+        ▼
+  POST /api/verify   (one batched request per round)
+        │
+        ├──► in-memory verdict cache (category + letter + answer)
+        │        │miss
+        ├──► Groq LLM (one call for the whole batch, up to 3 model attempts)
+        │        │unavailable
+        └──► Wikipedia / Wikidata search (mk, sr, hr, en)
+                 │nothing found
+                 ▼
+              "unverified" — not penalised
+        │
+        ▼
+  verdict written back to Supabase (daily_submissions / mp_submissions)
+        │
+        ▼
+  Supabase Realtime ──► every other player in the room
+```
 
 ## Project structure
 
@@ -106,5 +134,18 @@ Without a Groq key the checker falls back to the dictionary and Wikipedia.
   but it is not suitable for anything with real stakes.
 - Word checking relies on a free LLM tier and Wikipedia, so it can occasionally accept a wrong
   word or reject a correct one. This is what the room approval vote is for.
-- The answer-checking endpoint has no rate limit.
+- The answer-checking endpoint has no rate limit. `POST /api/verify` is public, accepts up to 60
+  entries per request, and each uncached entry can trigger up to three Groq model attempts plus
+  a Wikimedia fan-out. Random answers never hit the verdict cache, so a script can run up
+  unbounded Groq spend and get this server's IP rate-limited by Wikimedia. Add a per-IP limit at
+  the edge (Vercel/Cloudflare) before putting this on a public domain.
+- **`verified_words` can be poisoned.** The table's UPDATE policy is `using (true)`, so any
+  client holding the anon key can `PATCH` a row to `verified = true`. The approval counter in
+  `src/lib/game/verifiedWords.ts` is client-side only and does not gate that write. Since
+  `/api/verify` reads this table, a poisoned row makes a wrong word score everywhere.
+- **Scores are client-written.** `leaderboard.ts` inserts `score` and `elapsed_seconds` straight
+  from client state, and `mp_submissions` can be updated or deleted by anyone with the room
+  code. The check constraints cap score at 70, but nothing verifies the answers behind it.
+- **The request body is unbounded.** The 60-entry cap is applied after `request.json()` has
+  already parsed the whole body, and `Content-Type` is not enforced.
 - No automated tests yet.

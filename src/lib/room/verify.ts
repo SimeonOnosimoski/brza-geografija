@@ -137,11 +137,3 @@ export async function resolveSubmissions(
   return changed;
 }
 
-/** Single-submission helper, kept for one-off checks and tests. */
-export async function resolveSubmission(
-  room: MpRoom,
-  submission: MpSubmission,
-): Promise<Record<string, StoredAnswer> | null> {
-  const [resolved] = await resolveSubmissions(room, [submission]);
-  return resolved ? resolved.answers : null;
-}
