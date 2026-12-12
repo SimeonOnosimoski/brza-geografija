@@ -1,3 +1,5 @@
+import type { Language } from "@/lib/i18n";
+
 export type CategoryId = "drzava" | "grad" | "reka" | "planina" | "rastenie" | "zivotno";
 
 export type Category = {
@@ -46,6 +48,8 @@ export type ScoredAnswer = {
 
 /** One day's challenge, persisted in localStorage. */
 export type DailySession = {
+  /** The language of this attempt: separate letters, words and storage. */
+  language: Language;
   /** Europe/Skopje date of the challenge, YYYY-MM-DD. */
   dateKey: string;
   dayNumber: number;
@@ -53,7 +57,7 @@ export type DailySession = {
   /** Epoch ms when the round started; the stopwatch counts up from here. */
   startedAt: number;
   finishedAt: number | null;
-  /** The round only ever ends when the player taps „Завршив“. */
+  /** The round only ever ends when the player taps the finish button. */
   finishedBy: "manual" | null;
   answers: Record<string, string>;
   /** Frozen at finish time so later dictionary edits cannot change a score. */

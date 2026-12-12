@@ -35,7 +35,7 @@ function createId(): string {
   return `p-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
 }
 
-/** Trimmed, single-spaced, at most 20 characters; empty becomes "Играч". */
+/** Trimmed, single-spaced, at most 20 characters; empty becomes the default player name. */
 export function normalizeNickname(value: string): string {
   const cleaned = value
     .normalize("NFC")

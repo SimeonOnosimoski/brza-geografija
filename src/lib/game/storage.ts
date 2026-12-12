@@ -1,3 +1,4 @@
+import type { Language } from "@/lib/i18n";
 import { STORAGE_KEY } from "./constants";
 import { getSkopjeDateKey } from "./daily";
 import type { DailySession } from "./types";
@@ -9,6 +10,11 @@ type StoredSession = {
   version: number;
   session: DailySession;
 };
+
+/** Each language has its own saved attempt, so both can be played per day. */
+function storageKey(language: Language): string {
+  return `${STORAGE_KEY}:${language}`;
+}
 
 function isSession(value: unknown): value is DailySession {
   if (!value || typeof value !== "object") return false;
@@ -23,20 +29,22 @@ function isSession(value: unknown): value is DailySession {
 }
 
 /**
- * The day's session, or null when there is none for today.
+ * The day's session for one language, or null when there is none for today.
  * Yesterday's record is ignored, so a new day starts clean.
  */
-export function loadSession(now: Date = new Date()): DailySession | null {
+export function loadSession(language: Language = "mk", now: Date = new Date()): DailySession | null {
   if (typeof window === "undefined") return null;
 
   try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
+    const raw = window.localStorage.getItem(storageKey(language));
     if (!raw) return null;
 
     const parsed = JSON.parse(raw) as Partial<StoredSession> | null;
     if (!parsed || parsed.version !== VERSION || !isSession(parsed.session)) return null;
 
-    const session = parsed.session;
+    // A session saved before languages existed is a Macedonian one.
+    const session: DailySession = { ...parsed.session, language: parsed.session.language ?? "mk" };
+    if (session.language !== language) return null;
     if (session.dateKey !== getSkopjeDateKey(now)) return null;
 
     return session;
@@ -49,17 +57,20 @@ export function saveSession(session: DailySession): void {
   if (typeof window === "undefined") return;
 
   try {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify({ version: VERSION, session }));
+    window.localStorage.setItem(
+      storageKey(session.language),
+      JSON.stringify({ version: VERSION, session }),
+    );
   } catch {
     // Storage can be full or blocked (private mode); the game still works.
   }
 }
 
-export function clearSession(): void {
+export function clearSession(language: Language = "mk"): void {
   if (typeof window === "undefined") return;
 
   try {
-    window.localStorage.removeItem(STORAGE_KEY);
+    window.localStorage.removeItem(storageKey(language));
   } catch {
     // Ignore: nothing to clean up.
   }

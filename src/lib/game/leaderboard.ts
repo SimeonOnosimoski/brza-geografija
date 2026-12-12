@@ -1,3 +1,4 @@
+import { type Language, translate } from "@/lib/i18n";
 import { MAX_ELAPSED_SECONDS } from "./constants";
 import { getElapsedMs } from "./dailyGame";
 import { getPlayerProfile, hasSubmitted, markSubmitted } from "./player";
@@ -43,7 +44,7 @@ type SubmissionRow = {
  * Scored answers stay keyed by category id (normalized word), so the
  * leaderboard and the rarity count keep working. Every non-empty rejected or
  * malformed answer is added under the category's display name with a
- * „(неточно)“ marker: display names never collide with the ids, and the rows
+ * "(неточно)" (wrong) marker: display names never collide with the ids, and the rows
  * stay readable in the Supabase Table Editor.
  */
 function submissionAnswers(session: DailySession): Record<string, string> {
@@ -71,6 +72,8 @@ export async function submitDailyResult(session: DailySession): Promise<Submissi
   const supabase = getSupabase();
   if (!supabase) return "skipped";
   if (session.results == null) return "skipped";
+  // The shared leaderboard holds Macedonian rounds only.
+  if (session.language === "en") return "skipped";
 
   const profile = getPlayerProfile();
   if (hasSubmitted(session.dateKey, profile.id)) return "done";
@@ -206,13 +209,16 @@ export function countWordUses(
 export function buildRankLine(
   status: LeaderboardStatus,
   data: LeaderboardData | null,
+  language: Language = "mk",
 ): string | null {
   if (status === "off") return null;
-  if (status === "unavailable") return "Ранг-листата моментално не е достапна.";
-  if (status !== "ready" || !data) return "Се вчитува ранг-листата…";
+  if (status === "unavailable") return translate(language, "leaderboardUnavailable");
+  if (status !== "ready" || !data) return translate(language, "leaderboardLoading");
 
-  if (data.playerRank == null) return "Твојот резултат не е меѓу првите 50 денес.";
+  if (data.playerRank == null) return translate(language, "rankOutside");
 
-  const total = data.totalPlayers;
-  return `Твој пласман: #${data.playerRank} од ${total} ${total === 1 ? "играч" : "играчи"} денес`;
+  return translate(language, "rankLine", {
+    rank: data.playerRank,
+    total: data.totalPlayers,
+  });
 }

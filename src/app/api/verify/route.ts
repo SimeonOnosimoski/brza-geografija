@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
-import { DAILY_LETTERS } from "@/lib/game/constants";
+import type { Language } from "@/lib/i18n";
+import { lettersFor } from "@/lib/game/constants";
 import { isDictionaryWord, isGenericAnswer } from "@/lib/game/dictionary";
+import { isEnglishDictionaryWord } from "@/lib/game/dictionaryEn";
 import { normalizeAnswer } from "@/lib/game/normalize";
 import { clientKey, rateLimited } from "@/lib/rateLimit";
 import { transliterate } from "@/lib/game/transliterate";
@@ -70,6 +72,15 @@ const CATEGORY_NAMES: Record<string, string> = {
   planina: "Планина",
   rastenie: "Растение",
   zivotno: "Животно",
+};
+
+const CATEGORY_NAMES_EN: Record<string, string> = {
+  drzava: "Country",
+  grad: "City",
+  reka: "River",
+  planina: "Mountain",
+  rastenie: "Plant",
+  zivotno: "Animal",
 };
 
 /** The ids above; anything else is a room host's custom category name. */
@@ -451,7 +462,7 @@ function unavailable(): NextResponse {
   return NextResponse.json({ status: "unavailable", results: [] }, { status: 200 });
 }
 
-function parseEntries(body: unknown, letter: string): Entry[] | null {
+function parseEntries(body: unknown, letter: string, language: Language): Entry[] | null {
   if (!body || typeof body !== "object") return null;
   const entries = (body as { entries?: unknown }).entries;
   if (!Array.isArray(entries) || entries.length === 0) return null;
@@ -467,11 +478,11 @@ function parseEntries(body: unknown, letter: string): Entry[] | null {
     const categoryValue = normalizeCategory(category);
     if (!categoryValue) continue;
 
-    const text = transliterate(answer.trim());
+    const text = (language === "en" ? answer.trim() : transliterate(answer.trim()));
     if (text.length === 0 || text.length > 60) continue;
     if (text.charAt(0).toUpperCase() !== letter) continue;
 
-    const normalized = normalizeAnswer(text);
+    const normalized = normalizeAnswer(text, language);
     if (!normalized) continue;
 
     const key = `${categoryValue}\u0000${normalized}`;
@@ -538,16 +549,44 @@ function readVerdicts(content: string, entries: readonly Entry[]): Map<number, b
 /* Primary: Groq free tier                                                     */
 /* -------------------------------------------------------------------------- */
 
+const ENGLISH_SYSTEM_PROMPT = [
+  "You check answers for the word game Fast Geography.",
+  "CORE RULE: every answer must be a real, specific and checkable English word or proper name that strictly belongs to the given category and starts with the given letter. Do not guess; when in doubt, answer false.",
+  "ALWAYS REJECT (valid: false): the category name itself (Country, City, River, Mountain, Plant, Animal), general class nouns when a specific example is asked (bird, fish, animal, tree, flower, fruit, food, actor, city), adjectives, verbs, nonsense words, plurals, and real words that belong to a different category.",
+  "ACCEPT: every real country, city, river, mountain, animal and plant - small, regional or world famous. Accept common alternative spellings and multi-word names (New York, Great Bear Lake, Snowy Owl).",
+  "A shape or a name that merely resembles the letter is not enough; the answer must start with the letter.",
+  "Reply ONLY with valid JSON, no explanation and no Markdown.",
+].join(" ");
+
+function englishUserPrompt(letter: string, entries: readonly Entry[]): string {
+  return [
+    `Letter: ${letter}`,
+    "Check these answers (JSON). Each has an id; return a verdict for EVERY id:",
+    JSON.stringify(
+      entries.map((entry) => ({
+        id: entry.id,
+        category: entry.category,
+        categoryName: CATEGORY_NAMES_EN[entry.category] ?? entry.category,
+        answer: entry.normalized,
+      })),
+    ),
+    "Decide for each answer whether it is a real English word or proper name that fits the category and starts with the letter.",
+    "Categories: Country, City, River, Mountain, Plant, Animal, or a room host's free text.",
+    'Reply with JSON in the format: {"results":[{"id":0,"valid":true},{"id":1,"valid":false}]}',
+  ].join("\n");
+}
+
 async function groqAttempt(
   model: string,
   letter: string,
   entries: readonly Entry[],
   timeoutMs: number,
+  language: Language,
 ): Promise<Map<number, boolean> | null> {
   const apiKey = process.env.GROQ_API_KEY;
   if (!apiKey) return null;
 
-  const userPrompt = [
+  const mkPrompt = [
     `Буква: ${letter}`,
     "Провери ги следниве одговори (JSON). Секој има id; врати verdict за СЕКОЈ id:",
     JSON.stringify(
@@ -574,6 +613,9 @@ async function groqAttempt(
     'Одговори со JSON во формат: {"results":[{"id":0,"valid":true},{"id":1,"valid":false}]}',
   ].join("\n");
 
+  const userPrompt = language === "en" ? englishUserPrompt(letter, entries) : mkPrompt;
+  const systemPrompt = language === "en" ? ENGLISH_SYSTEM_PROMPT : SYSTEM_PROMPT;
+
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
 
@@ -594,7 +636,7 @@ async function groqAttempt(
         max_tokens: 2048,
         response_format: { type: "json_object" },
         messages: [
-          { role: "system", content: SYSTEM_PROMPT },
+          { role: "system", content: systemPrompt },
           { role: "user", content: userPrompt },
         ],
       }),
@@ -626,6 +668,7 @@ async function groqVerdicts(
   letter: string,
   entries: readonly Entry[],
   deadline: number,
+  language: Language,
 ): Promise<Map<number, boolean> | null> {
   if (entries.length === 0) return null;
 
@@ -633,7 +676,13 @@ async function groqVerdicts(
     const remaining = deadline - Date.now();
     if (remaining < 800) break;
 
-    const verdicts = await groqAttempt(model, letter, entries, Math.min(GROQ_TIMEOUT_MS, remaining));
+    const verdicts = await groqAttempt(
+      model,
+      letter,
+      entries,
+      Math.min(GROQ_TIMEOUT_MS, remaining),
+      language,
+    );
     if (verdicts && verdicts.size > 0) return verdicts;
   }
 
@@ -786,8 +835,8 @@ function summaryUrl(host: string, term: string): string {
   return `${host}/api/rest_v1/page/summary/${encodeURIComponent(term.replace(/ /g, "_"))}`;
 }
 
-function cacheKey(entry: Entry, letter: string): string {
-  return `${entry.category}\u0000${letter}\u0000${entry.normalized}`;
+function cacheKey(entry: Entry, letter: string, language: Language): string {
+  return `${language}\u0000${entry.category}\u0000${letter}\u0000${entry.normalized}`;
 }
 
 async function fetchJson<T>(
@@ -905,14 +954,111 @@ async function englishVerdict(entry: Entry, timeoutMs: number): Promise<boolean 
   return keywords.some((keyword) => new RegExp(`(^| )${escapeRegExp(keyword)}`, "u").test(text));
 }
 
+/** Category words that an English Wikipedia intro uses for plant and animal. */
+const EN_WIKI_KEYWORDS: Record<string, readonly string[]> = {
+  ...ENGLISH_KEYWORDS,
+  rastenie: [
+    "plant",
+    "tree",
+    "flower",
+    "shrub",
+    "herb",
+    "fruit",
+    "vegetable",
+    "cereal",
+    "species",
+    "genus",
+    "cultivar",
+    "crop",
+    "melon",
+    "vine",
+    "perennial",
+    "annual",
+  ],
+  zivotno: [
+    "animal",
+    "bird",
+    "fish",
+    "insect",
+    "mammal",
+    "reptile",
+    "amphibian",
+    "species",
+    "taxon",
+    "cat",
+    "predator",
+    "wild",
+    "felid",
+  ],
+};
+
+/** English answer checked on the English Wikipedia against the category words. */
+async function englishTermVerdict(entry: Entry, timeoutMs: number): Promise<boolean | null> {
+  const keywords = EN_WIKI_KEYWORDS[entry.category];
+  // A custom room category has no keyword list, so Wikipedia cannot prove it.
+  if (!keywords) return null;
+
+  const term = entry.normalized;
+  if (!term || term.length < 3) return null;
+
+  const data = await fetchJson<{ query?: { pages?: WikiPage[] } }>(
+    searchUrl(WIKI_ENGLISH_HOST, term),
+    timeoutMs,
+  );
+  if (!data) return null;
+
+  const matches = (text: string) =>
+    keywords.some((keyword) =>
+      new RegExp(`(^| )${escapeRegExp(keyword)}`, "u").test(normalizeTerm(text)),
+    );
+
+  const pages = data.query?.pages ?? [];
+
+  // The generator found nothing: a plain title search still may, and the
+  // summary of the best hit decides.
+  if (pages.length === 0) {
+    const hits = await fetchJson<{ query?: { search?: WikiSearchHit[] } }>(
+      listSearchUrl(WIKI_ENGLISH_HOST, term),
+      Math.max(700, Math.floor(timeoutMs / 2)),
+    );
+    if (!hits) return null;
+
+    const title = (hits.query?.search ?? [])
+      .map((hit) => hit.title)
+      .find((value): value is string => typeof value === "string");
+    if (!title) return false;
+
+    const lookup = await fetchJson<WikiSummary>(
+      summaryUrl(WIKI_ENGLISH_HOST, title),
+      Math.max(700, Math.floor(timeoutMs / 2)),
+    );
+    if (!lookup) return null;
+    if (lookup.type === "disambiguation") return false;
+
+    return matches(`${lookup.title ?? ""} ${lookup.description ?? ""} ${lookup.extract ?? ""}`);
+  }
+
+  const page = pickPage(pages, term) ?? pages[0];
+  const extract = typeof page?.extract === "string" ? page.extract.trim() : "";
+  if (!extract) return null;
+
+  return matches(extract);
+}
+
 /**
  * One lookup per answer: the Macedonian wiki first, then the spelling and
  * spacing variants („Госпиќ“ → „Госпич“, „Уланбатур“ → „Улан Батор“), the
  * Serbian wiki, which carries most Balkan place names, and finally an English
  * search of the Latin form. A wrong-looking letter must never turn a real town
- * into a rejection.
+ * into a rejection. An English round searches the English Wikipedia directly.
  */
-async function wikiVerdict(entry: Entry, timeoutMs: number): Promise<boolean | null> {
+async function wikiVerdict(
+  entry: Entry,
+  timeoutMs: number,
+  language: Language = "mk",
+): Promise<boolean | null> {
+  if (language === "en") return englishTermVerdict(entry, Math.min(timeoutMs, WIKI_TIMEOUT_MS));
+
   // A custom category has no keyword list of its own, so the search API cannot
   // prove the fit: the article's own summary has to.
   if (!isClassicCategory(entry.category)) {
@@ -1171,9 +1317,10 @@ const ENTITY_CONTEXT: ReadonlyArray<{ test: RegExp; match: EntityMatch }> = [
   },
 ];
 
-function entityMatch(category: string): EntityMatch | null {
+function entityMatch(category: string, language: Language = "mk"): EntityMatch | null {
   const classic = ENTITY_MATCHES[category];
   if (classic) return classic;
+  if (language === "en") return null;
 
   const key = normalizeTerm(category);
   if (!key) return null;
@@ -1232,18 +1379,27 @@ function instanceOf(entity: WikidataEntity): string[] {
  * Search Wikidata in Macedonian, then Serbian/Croatian spellings, then the
  * Latin transliteration (English), and check the candidates' classes.
  */
-async function wikidataVerdict(entry: Entry, timeoutMs: number): Promise<boolean | null> {
-  const match = entityMatch(entry.category);
+async function wikidataVerdict(
+  entry: Entry,
+  timeoutMs: number,
+  language: Language = "mk",
+): Promise<boolean | null> {
+  const match = entityMatch(entry.category, language);
   if (!match) return null;
 
-  const terms: Array<{ term: string; language: string }> = [
-    { term: entry.normalized, language: "mk" },
-  ];
-  for (const variant of spellingVariants(entry.normalized).concat(spacingVariants(entry.normalized))) {
-    terms.push({ term: variant, language: "mk" });
+  const terms: Array<{ term: string; language: string }> =
+    language === "en"
+      ? [{ term: entry.normalized, language: "en" }]
+      : [{ term: entry.normalized, language: "mk" }];
+  if (language === "mk") {
+    for (const variant of spellingVariants(entry.normalized).concat(
+      spacingVariants(entry.normalized),
+    )) {
+      terms.push({ term: variant, language: "mk" });
+    }
+    const latin = cyrillicToLatin(entry.normalized);
+    if (latin && latin !== entry.normalized) terms.push({ term: latin, language: "en" });
   }
-  const latin = cyrillicToLatin(entry.normalized);
-  if (latin && latin !== entry.normalized) terms.push({ term: latin, language: "en" });
 
   const startedAt = Date.now();
   const perRequest = Math.max(700, Math.min(WIKIDATA_TIMEOUT_MS, Math.floor(timeoutMs / 2)));
@@ -1322,6 +1478,40 @@ function remember(key: string, valid: boolean): void {
   verdictCache.set(key, valid);
 }
 
+/**
+ * English remaining answers: the English Wikipedia first, Wikidata second.
+ * A few lookups run at once, so a cold six-answer round stays inside the
+ * route budget instead of waiting for one entry at a time.
+ */
+async function englishRemainingVerdicts(
+  entries: readonly Entry[],
+  startedAt: number,
+): Promise<Map<number, boolean>> {
+  const verdicts = new Map<number, boolean>();
+  const concurrency = 4;
+
+  for (let index = 0; index < entries.length; index += concurrency) {
+    if (Date.now() - startedAt > TOTAL_TIMEOUT_MS - 1500) break;
+
+    const group = entries.slice(index, index + concurrency);
+    const results = await Promise.all(
+      group.map(async (entry) => {
+        const wiki = await englishTermVerdict(entry, WIKI_TIMEOUT_MS);
+        if (wiki !== null) return [entry.id, wiki] as const;
+
+        const entity = await wikidataVerdict(entry, WIKIDATA_TIMEOUT_MS, "en");
+        return entity === null ? null : ([entry.id, entity] as const);
+      }),
+    );
+
+    for (const result of results) {
+      if (result) verdicts.set(result[0], result[1]);
+    }
+  }
+
+  return verdicts;
+}
+
 /* -------------------------------------------------------------------------- */
 
 export async function POST(request: Request) {
@@ -1338,12 +1528,13 @@ export async function POST(request: Request) {
 
   const rawLetter = (body as { letter?: unknown } | null)?.letter;
   const letter = typeof rawLetter === "string" ? rawLetter.trim().toUpperCase() : "";
+  const language: Language = (body as { lang?: unknown } | null)?.lang === "en" ? "en" : "mk";
 
-  if (letter.length !== 1 || !DAILY_LETTERS.includes(letter)) {
+  if (letter.length !== 1 || !lettersFor(language).includes(letter)) {
     return NextResponse.json({ error: "invalid-letter" }, { status: 400 });
   }
 
-  const entries = parseEntries(body, letter);
+  const entries = parseEntries(body, letter, language);
   if (!entries) {
     return NextResponse.json({ error: "invalid-entries" }, { status: 400 });
   }
@@ -1357,6 +1548,7 @@ export async function POST(request: Request) {
   //    they are accepted for everyone, in the daily challenge too.
   const learned = await findVerifiedWords(
     entries.map((entry) => ({ category: entry.category, word: entry.normalized })),
+    language,
     1500,
   );
 
@@ -1365,26 +1557,29 @@ export async function POST(request: Request) {
   const deferred = new Map<number, Deferred>();
 
   for (const entry of entries) {
-    if (isGenericAnswer(entry.normalized)) {
+    // The generic-noun list and the static dictionary are Macedonian only.
+    if (language === "mk" && isGenericAnswer(entry.normalized)) {
       verdicts.set(entry.id, false);
       continue;
     }
 
     const known =
       isClassicCategory(entry.category) &&
-      isDictionaryWord(entry.category as CategoryId, normalizeAnswer(entry.answer));
+      (language === "en"
+        ? isEnglishDictionaryWord(entry.category, entry.normalized)
+        : isDictionaryWord(entry.category as CategoryId, normalizeAnswer(entry.answer)));
 
     if (known) {
       verdicts.set(entry.id, true);
       continue;
     }
 
-    if (isLearned(learned, entry.category, entry.normalized)) {
+    if (isLearned(learned, entry.category, entry.normalized, language)) {
       verdicts.set(entry.id, true);
       continue;
     }
 
-    const key = cacheKey(entry, letter);
+    const key = cacheKey(entry, letter, language);
     const cached = verdictCache.get(key);
     if (cached !== undefined) {
       verdicts.set(entry.id, cached);
@@ -1405,7 +1600,7 @@ export async function POST(request: Request) {
 
   // 2. One model request for every uncached answer of the round.
   if (fresh.length > 0) {
-    const llmVerdicts = await groqVerdicts(letter, fresh, startedAt + TOTAL_TIMEOUT_MS);
+    const llmVerdicts = await groqVerdicts(letter, fresh, startedAt + TOTAL_TIMEOUT_MS, language);
 
     // 2b. The model rejected a real-looking word. Losing a point on a real
     //     village or species is worse than one extra request, so a rejection is
@@ -1417,7 +1612,7 @@ export async function POST(request: Request) {
 
       for (const entry of contested) {
         if (Date.now() - startedAt > TOTAL_TIMEOUT_MS - 1500) break;
-        const checked = await wikidataVerdict(entry, 1800);
+        const checked = await wikidataVerdict(entry, 1800, language);
         if (checked === true) llmVerdicts.set(entry.id, true);
       }
     }
@@ -1427,7 +1622,10 @@ export async function POST(request: Request) {
     const remaining = fresh.filter((entry) => !llmVerdicts?.has(entry.id));
     const wikiVerdicts = new Map<number, boolean>();
 
-    if (remaining.length > 0) {
+    if (remaining.length > 0 && language === "en") {
+      const english = await englishRemainingVerdicts(remaining, startedAt);
+      for (const [id, valid] of english) wikiVerdicts.set(id, valid);
+    } else if (remaining.length > 0) {
       const budget = Math.max(
         800,
         Math.min(WIKI_TIMEOUT_MS, TOTAL_TIMEOUT_MS - (Date.now() - startedAt)),
@@ -1441,13 +1639,14 @@ export async function POST(request: Request) {
         const entity = await wikidataVerdict(
           entry,
           Math.min(WIKIDATA_TIMEOUT_MS, Math.max(800, Math.floor(perEntry / 2))),
+          language,
         );
         if (entity === true) {
           wikiVerdicts.set(entry.id, true);
           continue;
         }
 
-        const valid = await wikiVerdict(entry, Math.min(perEntry, WIKI_TIMEOUT_MS));
+        const valid = await wikiVerdict(entry, Math.min(perEntry, WIKI_TIMEOUT_MS), language);
         if (valid !== null) wikiVerdicts.set(entry.id, valid);
         else if (entity === false) wikiVerdicts.set(entry.id, false);
       }
@@ -1455,7 +1654,7 @@ export async function POST(request: Request) {
 
     for (const entry of fresh) {
       const valid = llmVerdicts?.get(entry.id) ?? wikiVerdicts.get(entry.id) ?? null;
-      const key = cacheKey(entry, letter);
+      const key = cacheKey(entry, letter, language);
       const created = deferred.get(entry.id);
 
       if (valid !== null) {

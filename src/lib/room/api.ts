@@ -1,3 +1,6 @@
+import type { Language } from "@/lib/i18n";
+import { translate } from "@/lib/i18n";
+import { languageForLetter } from "@/lib/game/constants";
 import { getStartingLetter, normalizeAnswer } from "@/lib/game/normalize";
 import { getSupabase, withTimeout } from "@/lib/game/supabase";
 import { transliterate } from "@/lib/game/transliterate";
@@ -69,10 +72,11 @@ function dbFailure(error: unknown): { ok: false; error: string; detail: string }
 export function apiErrorMessage(
   result: { error: string; detail?: string },
   known: Record<string, string>,
+  language: Language = "mk",
 ): string {
   const base = known[result.error];
   if (result.detail) return base ? `${base} (${result.detail})` : result.detail;
-  return base ?? "Нешто тргна наопаку.";
+  return base ?? translate(language, "errorGeneric");
 }
 
 export function normalizeRoomCode(value: string): string {
@@ -234,8 +238,8 @@ function createRoomCode(): string {
   return code;
 }
 
-function pickLetter(used: readonly string[]): string {
-  return pickRoomLetter(used);
+function pickLetter(used: readonly string[], language: Language): string {
+  return pickRoomLetter(used, language);
 }
 
 async function addPlayer(code: string, clientId: string, nickname: string): Promise<ApiResult> {
@@ -338,11 +342,11 @@ export function updateRoomRounds(id: string, totalRounds: number): Promise<ApiRe
 }
 
 /** Pick a fresh letter, start round 1 and clear every player's draft. */
-export async function startRoom(room: MpRoom): Promise<ApiResult> {
+export async function startRoom(room: MpRoom, language: Language = "mk"): Promise<ApiResult> {
   const supabase = getSupabase();
   if (!supabase) return { ok: false, error: "off" };
 
-  const letter = pickLetter(room.usedLetters);
+  const letter = pickRoomLetter(room.usedLetters, language);
   const started = await updateRoom(room.id, {
     status: "playing",
     round: 1,
@@ -362,11 +366,11 @@ export async function startRoom(room: MpRoom): Promise<ApiResult> {
  * Host: swap the letter during the first seconds of a round. The old letter
  * stays in `used_letters`, so it does not come back inside this room.
  */
-export async function rerollLetter(room: MpRoom): Promise<ApiResult> {
+export async function rerollLetter(room: MpRoom, language: Language = "mk"): Promise<ApiResult> {
   const supabase = getSupabase();
   if (!supabase) return { ok: false, error: "off" };
 
-  const letter = pickRoomLetter(room.usedLetters);
+  const letter = pickRoomLetter(room.usedLetters, language);
   const updated = await updateRoom(room.id, {
     letter,
     used_letters: [...room.usedLetters, letter],
@@ -382,7 +386,7 @@ export async function rerollLetter(room: MpRoom): Promise<ApiResult> {
   return { ok: true };
 }
 
-/** First СТОП wins: the conditional update keeps a second tap from extending it. */
+/** First STOP wins: the conditional update keeps a second tap from extending it. */
 export async function triggerStop(
   roomId: string,
   nickname: string,
@@ -413,13 +417,19 @@ export async function triggerStop(
 function collectAnswers(
   categories: readonly RoomCategory[],
   answers: Record<string, string>,
+  language: Language,
 ): Record<string, StoredAnswer> {
   const stored: Record<string, StoredAnswer> = {};
 
   for (const category of categories) {
-    const text = transliterate(answers[String(category.slot)] ?? "").trim();
+    const raw = answers[String(category.slot)] ?? "";
+    const text = (language === "en" ? raw : transliterate(raw)).trim();
     if (!text) continue;
-    stored[String(category.slot)] = { text, normalized: normalizeAnswer(text), valid: null };
+    stored[String(category.slot)] = {
+      text,
+      normalized: normalizeAnswer(text, language),
+      valid: null,
+    };
   }
 
   return stored;
@@ -445,7 +455,7 @@ export async function pushProgress(
 /**
  * Write this player's frozen answers into mp_submissions. A new row starts
  * with an empty votes object (never the old flat array), and sending the same
- * round again only replaces the answers — the room's „Одобри“ votes survive.
+ * round again only replaces the answers — the room's "Approve" votes survive.
  */
 export async function submitRound(
   room: MpRoom,
@@ -470,7 +480,7 @@ export async function submitRound(
 
   const payload = {
     nickname: player.nickname,
-    answers: collectAnswers(room.categories, answers),
+    answers: collectAnswers(room.categories, answers, languageForLetter(room.letter ?? "")),
   };
 
   const result = await withTimeout(
@@ -514,7 +524,7 @@ export async function ensureMissingSubmissions(
         round: room.round,
         client_id: player.clientId,
         nickname: player.nickname,
-        answers: collectAnswers(room.categories, player.answers),
+        answers: collectAnswers(room.categories, player.answers, languageForLetter(room.letter ?? "")),
         // Only used when the row is new: a submission is born with no votes,
         // never with the legacy flat array the old build wrote.
         approvals: {},
@@ -534,7 +544,7 @@ export async function updateSubmissionValidity(
 }
 
 /**
- * Community vote: one more „Одобри“ on exactly one answer of a submission.
+ * Community vote: one more "Approve" on exactly one answer of a submission.
  * The stored votes are read first, so the other categories are never touched.
  *
  * Once the vote actually approves the answer, the word is stored in
@@ -610,7 +620,8 @@ async function learnFromApproval(options: {
   if (!roomResult?.data) return;
 
   const letter = textValue(roomResult.data.letter);
-  if (letter && getStartingLetter(answer.text) !== letter) return;
+  const language = languageForLetter(letter);
+  if (letter && getStartingLetter(answer.text, language) !== letter) return;
 
   const category = sanitizeCategories(roomResult.data.categories).find(
     (item) => String(item.slot) === slot,
@@ -620,9 +631,10 @@ async function learnFromApproval(options: {
   await learnVerifiedWord({
     // The canonical id for a classic category, the host's own name otherwise.
     category: category.classicId ?? category.name,
-    word: answer.normalized || normalizeAnswer(answer.text),
+    word: answer.normalized || normalizeAnswer(answer.text, language),
     display: answer.text,
     letter,
+    language,
     // A room of 3+ players vouches with two approvals at once; a two-player
     // room needs the word approved again before it becomes permanent.
     weight: playerCount >= 3 ? 2 : 1,
@@ -659,7 +671,7 @@ export async function advanceRoom(options: {
     });
   }
 
-  const letter = pickLetter(room.usedLetters);
+  const letter = pickLetter(room.usedLetters, languageForLetter(room.letter ?? ""));
   return updateRoom(room.id, {
     status: "playing",
     round: room.round + 1,

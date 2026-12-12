@@ -2,6 +2,8 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useLanguage } from "@/hooks/useLanguage";
+import { LanguageToggle } from "@/components/LanguageToggle";
 import {
   ROOM_CODE_LENGTH,
   advanceRoom,
@@ -31,13 +33,14 @@ import { RoomReview } from "./RoomReview";
 import { RoundScreen } from "./RoundScreen";
 
 /**
- * The whole „Играј со пријатели“ flow for one room code.
+ * The whole "Play with friends" flow for one room code.
  *
- * Lobby -> playing (first СТОП! starts a 10 s freeze) -> review -> podium, with
+ * Lobby -> playing (the first STOP! starts a 10 s freeze) -> review -> podium, with
  * the host advancing each round. Everything durable lives in Supabase; this
  * component only keeps the local answer draft and a copy of the room.
  */
 export function RoomScreen({ code }: { code: string }) {
+  const { language, t } = useLanguage();
   // A link may be lowercase or padded; everything below uses the canonical code.
   const roomCode = normalizeRoomCode(code);
   const validCode = roomCode.length === ROOM_CODE_LENGTH;
@@ -210,11 +213,11 @@ export function RoomScreen({ code }: { code: string }) {
 
   const handleReroll = async () => {
     if (!room) return;
-    await rerollLetter(room);
+    await rerollLetter(room, language);
     await refresh();
   };
 
-  /** First СТОП!: my answers are sent and frozen, everyone else keeps typing. */
+  /** First STOP!: my answers are sent and frozen, everyone else keeps typing. */
   const handleStop = async () => {
     if (!room || !me || frozen) return;
     await triggerStop(room.id, me.nickname, STOP_SECONDS);
@@ -236,7 +239,7 @@ export function RoomScreen({ code }: { code: string }) {
 
   const handleStart = async () => {
     if (!room) return;
-    await startRoom(room);
+    await startRoom(room, language);
     await refresh();
   };
 
@@ -267,8 +270,8 @@ export function RoomScreen({ code }: { code: string }) {
   if (snapshot.status === "off") {
     return (
       <RoomNotice
-        title="Собата не е достапна"
-        text="Игрите во живо бараат Supabase врска, која не е поставена во ова издание. Дневниот предизвик работи нормално."
+        title={t("roomNotAvailableTitle")}
+        text={t("roomNotAvailableText")}
       />
     );
   }
@@ -276,8 +279,8 @@ export function RoomScreen({ code }: { code: string }) {
   if (snapshot.status === "unconfigured") {
     return (
       <RoomNotice
-        title="Собите не се подготвени"
-        text="Табелите за игра со пријатели сè уште не се создадени во базата. Изврши го supabase/schema.sql во Supabase SQL Editor, па отвори ја собата повторно."
+        title={t("roomNotReadyTitle")}
+        text={t("roomNotReadyText")}
       />
     );
   }
@@ -285,25 +288,22 @@ export function RoomScreen({ code }: { code: string }) {
   if (snapshot.status === "missing" || !validCode) {
     return (
       <RoomNotice
-        title="Собата не постои или веќе завршила"
-        text="Провери го кодот од линкот. Собата можеби е избришана или играта во неа веќе завршила — прашај го домаќинот за нов линк."
+        title={t("roomMissingTitle")}
+        text={t("roomMissingText")}
       />
     );
   }
 
   if (snapshot.status === "error") {
     return (
-      <RoomNotice
-        title="Врската е слаба"
-        text="Не успеавме да ја вчитаме собата. Обиди се повторно за неколку секунди."
-      />
+      <RoomNotice title={t("roomWeakTitle")} text={t("roomWeakText")} />
     );
   }
 
   if (snapshot.status === "loading" || !room) {
     return (
       <div className="grid min-h-dvh place-items-center px-6">
-        <p className="text-sm font-semibold text-ink-soft">Се вчитува собата…</p>
+        <p className="text-sm font-semibold text-ink-soft">{t("loadingRoom")}</p>
       </div>
     );
   }
@@ -314,8 +314,8 @@ export function RoomScreen({ code }: { code: string }) {
     if (room.status === "finished") {
       return (
         <RoomNotice
-          title="Собата не постои или веќе завршила"
-          text="Оваа игра веќе заврши. Барај нов линк од домаќинот за нова игра."
+          title={t("roomMissingTitle")}
+          text={t("roomFinishedText")}
         />
       );
     }
@@ -379,16 +379,21 @@ export function RoomScreen({ code }: { code: string }) {
 }
 
 function RoomNotice({ title, text }: { title: string; text: string }) {
+  const { t } = useLanguage();
+
   return (
     <div className="mx-auto grid min-h-dvh w-full max-w-md place-items-center px-4">
       <div className="rounded-3xl border border-line bg-surface p-5">
-        <h1 className="text-lg font-black tracking-tight">{title}</h1>
+        <div className="flex items-center justify-end">
+          <LanguageToggle />
+        </div>
+        <h1 className="mt-2 text-lg font-black tracking-tight">{title}</h1>
         <p className="mt-1.5 text-[12px] leading-relaxed text-ink-soft">{text}</p>
         <Link
           href="/"
           className="mt-4 inline-flex h-11 items-center rounded-xl bg-accent px-4 text-sm font-bold text-white"
         >
-          Назад на почетна
+          {t("backHome")}
         </Link>
       </div>
     </div>

@@ -1,3 +1,4 @@
+import { languageForLetter } from "@/lib/game/constants";
 import { getStartingLetter, normalizeAnswer } from "@/lib/game/normalize";
 import { MIN_ANSWER_LENGTH } from "@/lib/game/scoring";
 import type { MpPlayer, MpRoom, MpSubmission, RoomCategory, StoredAnswer } from "./types";
@@ -69,8 +70,8 @@ function isChecked(answer: StoredAnswer | null): boolean {
 }
 
 /**
- * The „Одобри“ votes for one exact answer: `(player, category)` decides the
- * cell, so a vote on „Град“ never lifts the same player's „Река“.
+ * The approval votes for one exact answer: `(player, category)` decides the
+ * cell, so a vote in one category never lifts the same player's other category.
  */
 export function votesFor(submission: MpSubmission | null, slot: number): string[] {
   return submission?.approvals?.[String(slot)] ?? [];
@@ -82,7 +83,7 @@ export function isApprovable(answer: StoredAnswer | null, letter: string): boole
   const text = answer.text.trim();
   if (text.length < MIN_ANSWER_LENGTH) return false;
   if (!letter) return true;
-  return getStartingLetter(text) === letter;
+  return getStartingLetter(text, languageForLetter(letter)) === letter;
 }
 
 export function countFilled(
@@ -107,7 +108,7 @@ type Cell = {
 
 /**
  * Pure function of what is stored in Supabase, so every client computes the
- * same table — including after a community „Одобри“ vote flips an answer.
+ * same table — including after a community approval vote flips an answer.
  */
 export function scoreRound(options: {
   room: MpRoom;
@@ -130,7 +131,8 @@ export function scoreRound(options: {
       const approvals = votesFor(submission, category.slot);
       const approved =
         needed > 0 && approvals.length >= needed && isApprovable(answer, letter) && answer?.valid !== true;
-      const normalized = answer?.normalized || normalizeAnswer(answer?.text ?? "");
+      const normalized =
+        answer?.normalized || normalizeAnswer(answer?.text ?? "", languageForLetter(letter));
 
       return {
         player,

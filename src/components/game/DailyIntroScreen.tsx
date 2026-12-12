@@ -1,6 +1,7 @@
 "use client";
 
 import { useSyncExternalStore } from "react";
+import { useLanguage } from "@/hooks/useLanguage";
 import { useYesterdayWinner } from "@/hooks/useYesterdayWinner";
 import { DAILY_CATEGORIES, POINTS } from "@/lib/game/constants";
 import {
@@ -12,7 +13,6 @@ import {
   shiftDateKey,
 } from "@/lib/game/daily";
 import {
-  DEFAULT_NICKNAME,
   MAX_NICKNAME_LENGTH,
   getNicknameServerSnapshot,
   getNicknameSnapshot,
@@ -26,6 +26,7 @@ import {
   subscribeStats,
 } from "@/lib/game/stats";
 import { isLeaderboardEnabled } from "@/lib/game/supabase";
+import { LanguageToggle } from "@/components/LanguageToggle";
 import { MultiplayerEntry } from "@/components/room/MultiplayerEntry";
 import { LetterTile } from "./LetterTile";
 
@@ -34,6 +35,7 @@ type DailyIntroScreenProps = {
 };
 
 export function DailyIntroScreen({ onStart }: DailyIntroScreenProps) {
+  const { language, t, categoryName } = useLanguage();
   const dateKey = getSkopjeDateKey();
   const dayNumber = getDayNumber(dateKey);
   const yesterdayKey = shiftDateKey(dateKey, -1);
@@ -52,47 +54,55 @@ export function DailyIntroScreen({ onStart }: DailyIntroScreenProps) {
   const streak = streakForDisplay(stats, dateKey);
 
   // The game starts on Day #1, so there is no "yesterday" to show before that.
+  // The shared board holds Macedonian rounds only.
   const winner = useYesterdayWinner(
-    leaderboardEnabled && dayNumber > 1 ? yesterdayKey : null,
+    leaderboardEnabled && language === "mk" && dayNumber > 1 ? yesterdayKey : null,
   );
+
+  const rules = [t("rule1"), t("rule2"), t("rule3"), t("rule4"), t("rule5"), t("rule6")];
 
   return (
     <div className="mx-auto flex min-h-dvh w-full max-w-md flex-col px-4 pt-8 pb-44 md:max-w-3xl md:px-8 lg:max-w-5xl lg:pb-28">
       <header>
-        <span className="inline-flex items-center rounded-full bg-ink px-3 py-1 text-[10px] font-bold tracking-[0.18em] text-paper uppercase">
-          Дневен предизвик
-        </span>
+        <div className="flex items-center justify-between gap-3">
+          <span className="inline-flex items-center rounded-full bg-ink px-3 py-1 text-[10px] font-bold tracking-[0.18em] text-paper uppercase">
+            {t("dailyChallenge")}
+          </span>
+          <LanguageToggle />
+        </div>
         <h1 className="mt-4 text-[2.6rem] leading-[0.95] font-black tracking-tight">
-          Брза
+          {t("brandFirst")}
           <br />
-          <span className="text-accent">географија</span>
+          <span className="text-accent">{t("brandSecond")}</span>
         </h1>
         <p className="mt-3 text-sm font-semibold text-ink">
-          Ден #{dayNumber}{" "}
-          <span className="font-normal text-ink-soft">· {formatDayLabel(dateKey)}</span>
+          {t("dayLabel", { day: dayNumber })}{" "}
+          <span className="font-normal text-ink-soft">· {formatDayLabel(dateKey, language)}</span>
         </p>
       </header>
 
-      <section className="mt-5 grid grid-cols-3 gap-2" aria-label="Твои резултати">
+      <section className="mt-5 grid grid-cols-3 gap-2" aria-label={t("gamesPlayed")}>
         <div className="rounded-xl border border-line bg-surface px-2 py-2.5 text-center">
           <p className="font-mono text-xl font-black tabular-nums">{stats.gamesPlayed}</p>
           <p className="mt-0.5 text-[10px] font-semibold tracking-[0.08em] text-ink-soft uppercase">
-            Одиграни
+            {t("gamesPlayed")}
           </p>
         </div>
         <div className="rounded-xl border border-line bg-surface px-2 py-2.5 text-center">
           <p className="font-mono text-xl font-black tabular-nums">
             {streak}
-            <span className="ml-0.5 text-[11px] font-bold text-ink-soft">д</span>
+            <span className="ml-0.5 text-[11px] font-bold text-ink-soft">
+              {t("streakDays")}
+            </span>
           </p>
           <p className="mt-0.5 text-[10px] font-semibold tracking-[0.08em] text-ink-soft uppercase">
-            Низа
+            {t("streak")}
           </p>
         </div>
         <div className="rounded-xl border border-line bg-surface px-2 py-2.5 text-center">
           <p className="font-mono text-xl font-black tabular-nums">{stats.bestScore}</p>
           <p className="mt-0.5 text-[10px] font-semibold tracking-[0.08em] text-ink-soft uppercase">
-            Рекорд
+            {t("bestScore")}
           </p>
         </div>
       </section>
@@ -100,14 +110,17 @@ export function DailyIntroScreen({ onStart }: DailyIntroScreenProps) {
       {winner ? (
         <section className="mt-3 rounded-2xl border border-line bg-surface p-3.5">
           <div className="flex items-center gap-3">
-            <LetterTile letter={getDailyLetter(yesterdayKey)} size="sm" />
+            <LetterTile letter={getDailyLetter(yesterdayKey, language)} size="sm" />
             <div className="min-w-0 flex-1">
               <p className="text-[10px] font-bold tracking-[0.14em] text-ink-soft uppercase">
-                Вчерашен предизвик
+                {t("yesterdayChallenge")}
               </p>
               <p className="mt-0.5 truncate text-sm font-bold">{winner.nickname}</p>
               <p className="text-[11px] text-ink-soft">
-                {winner.score} поени · {formatStopwatch(winner.elapsedSeconds * 1000)}
+                {t("scoreLine", {
+                  score: winner.score,
+                  time: formatStopwatch(winner.elapsedSeconds * 1000),
+                })}
               </p>
             </div>
             <span aria-hidden="true" className="text-lg">
@@ -119,14 +132,11 @@ export function DailyIntroScreen({ onStart }: DailyIntroScreenProps) {
 
       <div className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-2 lg:items-start lg:gap-6">
       <section className="rounded-2xl border border-line bg-surface p-4">
-        <h2 className="text-sm font-bold">Како се игра</h2>
+        <h2 className="text-sm font-bold">{t("howToPlay")}</h2>
         <ul className="mt-2 space-y-1.5 text-sm leading-relaxed text-ink-soft">
-          <li>Една буква, шест категории и стоперка.</li>
-          <li>Нема временско ограничување — играш додека не притиснеш „Завршив“.</li>
-          <li>Буквата се открива дури кога ќе го започнеш предизвикот.</li>
-          <li>Секој одговор мора да започнува со таа буква.</li>
-          <li>Точен одговор носи 10 поени; за 6/6 под 01:00 има уште +10 бонус.</li>
-          <li>Еден обид дневно — нов предизвик на полноќ.</li>
+          {rules.map((rule) => (
+            <li key={rule}>{rule}</li>
+          ))}
         </ul>
         <div className="mt-4 flex flex-wrap gap-1.5">
           {DAILY_CATEGORIES.map((category) => (
@@ -134,7 +144,7 @@ export function DailyIntroScreen({ onStart }: DailyIntroScreenProps) {
               key={category.id}
               className="rounded-full border border-line bg-paper px-2.5 py-1 text-xs font-semibold text-ink"
             >
-              {category.name}
+              {categoryName(category.name)}
             </span>
           ))}
         </div>
@@ -143,13 +153,13 @@ export function DailyIntroScreen({ onStart }: DailyIntroScreenProps) {
       <section className="rounded-2xl border border-line bg-surface p-4">
         <div className="flex items-start justify-between gap-2">
           <div>
-            <h2 className="text-sm font-bold">Играј со пријатели</h2>
+            <h2 className="text-sm font-bold">{t("playWithFriends")}</h2>
             <p className="mt-1 text-[11px] leading-relaxed text-ink-soft">
-              Соба во живо: иста буква за сите, прв „СТОП!“ и заеднички резултати.
+              {t("playWithFriendsText")}
             </p>
           </div>
           <span className="shrink-0 rounded-full bg-good/10 px-2 py-0.5 text-[10px] font-bold tracking-[0.1em] text-good uppercase">
-            Во живо
+            {t("liveBadge")}
           </span>
         </div>
         <MultiplayerEntry />
@@ -161,7 +171,7 @@ export function DailyIntroScreen({ onStart }: DailyIntroScreenProps) {
             htmlFor="nickname"
             className="flex items-baseline justify-between gap-2 text-[10px] font-bold tracking-[0.14em] text-ink-soft uppercase"
           >
-            Твој прекар
+            {t("yourNickname")}
             <span className="font-mono text-[10px] font-semibold text-ink-soft/50 tabular-nums">
               {nickname.length}/{MAX_NICKNAME_LENGTH}
             </span>
@@ -174,37 +184,34 @@ export function DailyIntroScreen({ onStart }: DailyIntroScreenProps) {
             onChange={(event) => updateNickname(event.target.value)}
             autoComplete="nickname"
             spellCheck={false}
-            placeholder={DEFAULT_NICKNAME}
+            placeholder={t("defaultPlayer")}
             className="mt-2 h-12 w-full rounded-xl border border-line bg-paper px-3.5 text-base font-medium text-ink shadow-sm outline-none transition placeholder:text-ink-soft/40 focus:border-accent focus:ring-4 focus:ring-accent/15"
           />
           <p className="mt-1.5 text-[11px] leading-relaxed text-ink-soft">
-            Се прикажува во дневната ранг-листа. Ако го оставиш празно, играш како
-            „{DEFAULT_NICKNAME}“.
+            {t("nicknameHint", { name: t("defaultPlayer") })}
           </p>
         </section>
       ) : null}
 
       <section className="rounded-2xl bg-ink p-4 text-paper">
-        <h2 className="text-[10px] font-bold tracking-[0.14em] text-paper/60 uppercase">Поени</h2>
+        <h2 className="text-[10px] font-bold tracking-[0.14em] text-paper/60 uppercase">
+          {t("points")}
+        </h2>
         <ul className="mt-2 grid grid-cols-2 gap-2 text-xs">
           <li>
-            <span aria-hidden="true">🟩</span> Точен · {POINTS.valid}
+            <span aria-hidden="true">🟩</span> {t("pointsValid")} · {POINTS.valid}
           </li>
           <li>
-            <span aria-hidden="true">🟫</span> Повторен · {POINTS.duplicate}
+            <span aria-hidden="true">🟫</span> {t("pointsDuplicate")} · {POINTS.duplicate}
           </li>
           <li>
-            <span aria-hidden="true">⬛</span> Неточно · {POINTS.miss}
+            <span aria-hidden="true">⬛</span> {t("pointsMiss")} · {POINTS.miss}
           </li>
           <li>
-            <span aria-hidden="true">⚡</span> Бонус 6/6 · +10
+            <span aria-hidden="true">⚡</span> {t("pointsBonus")}
           </li>
         </ul>
-        <p className="mt-2 text-[10px] leading-relaxed text-paper/55">
-          Секој точен одговор носи 10 поени — од речникот или потврден од проверката.
-          Истиот збор во две категории носи 5. Ако сите шест се точни: +10 под 01:00,
-          +5 под 01:30.
-        </p>
+        <p className="mt-2 text-[10px] leading-relaxed text-paper/55">{t("pointsNote")}</p>
       </section>
       </div>
 
@@ -215,11 +222,9 @@ export function DailyIntroScreen({ onStart }: DailyIntroScreenProps) {
             onClick={onStart}
             className="h-14 w-full rounded-2xl bg-accent px-4 text-[15px] font-bold text-white shadow-[0_6px_0_#3f2bb3] transition active:translate-y-0.5 active:shadow-[0_4px_0_#3f2bb3]"
           >
-            Започни го денешниот предизвик
+            {t("startButton")}
           </button>
-          <p className="mt-2 text-center text-[11px] text-ink-soft">
-            Буквата се открива по започнувањето.
-          </p>
+          <p className="mt-2 text-center text-[11px] text-ink-soft">{t("startHint")}</p>
         </div>
       </footer>
     </div>

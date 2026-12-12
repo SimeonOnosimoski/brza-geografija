@@ -1,5 +1,6 @@
 "use client";
 
+import { useLanguage } from "@/hooks/useLanguage";
 import { useDailyChallenge } from "@/hooks/useDailyChallenge";
 import { DailyIntroScreen } from "./DailyIntroScreen";
 import { PlayScreen } from "./PlayScreen";
@@ -7,6 +8,7 @@ import { ReviewScreen } from "./ReviewScreen";
 import { VerifyingScreen } from "./VerifyingScreen";
 
 export function Game() {
+  const { t } = useLanguage();
   const { state, startChallenge, setAnswer, finishChallenge } = useDailyChallenge();
 
   if (state.phase === "playing" && state.session) {
@@ -34,7 +36,7 @@ export function Game() {
 
   return (
     <div className="grid min-h-dvh place-items-center px-6">
-      <p className="text-sm font-semibold text-ink-soft">Се вчитува денешниот предизвик…</p>
+      <p className="text-sm font-semibold text-ink-soft">{t("loadingChallenge")}</p>
     </div>
   );
 }

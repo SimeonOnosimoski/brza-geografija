@@ -1,6 +1,8 @@
+import { type Language, translate } from "@/lib/i18n";
 import { DAILY_CATEGORIES, POINTS, SPEED_BONUS } from "./constants";
 import { formatStopwatch } from "./daily";
 import { isDictionaryWord } from "./dictionary";
+import { isEnglishDictionaryWord } from "./dictionaryEn";
 import { verdictFor } from "./verifyClient";
 import { getStartingLetter, normalizeAnswer } from "./normalize";
 import { transliterate } from "./transliterate";
@@ -56,12 +58,13 @@ export function scoreAnswers(
   answers: Record<string, string>,
   letter: string,
   categories: readonly Category[] = DAILY_CATEGORIES,
+  language: Language = "mk",
 ): ScoredAnswer[] {
   const normalizedByCategory = new Map<string, string>();
   const occurrences = new Map<string, number>();
 
   for (const category of categories) {
-    const normalized = normalizeAnswer(answers[category.id] ?? "");
+    const normalized = normalizeAnswer(answers[category.id] ?? "", language);
     normalizedByCategory.set(category.id, normalized);
 
     if (normalized.length >= MIN_ANSWER_LENGTH) {
@@ -70,9 +73,10 @@ export function scoreAnswers(
   }
 
   return categories.map((category) => {
-    // Display and scoring both use the Cyrillic form, so "Skopje" and
-    // "Скопје" read and score the same.
-    const text = transliterate(answers[category.id] ?? "").trim();
+    // Macedonian display and scoring both use the Cyrillic form, so "Skopje"
+    // and "Скопје" read and score the same. English keeps the typed Latin text.
+    const raw = answers[category.id] ?? "";
+    const text = (language === "en" ? raw : transliterate(raw)).trim();
     const normalized = normalizedByCategory.get(category.id) ?? "";
     const isDuplicate =
       normalized.length >= MIN_ANSWER_LENGTH && (occurrences.get(normalized) ?? 0) > 1;
@@ -99,7 +103,7 @@ export function scoreAnswers(
       };
     }
 
-    if (getStartingLetter(text) !== letter) {
+    if (getStartingLetter(text, language) !== letter) {
       return {
         ...base,
         tier: "miss" as const,
@@ -108,7 +112,12 @@ export function scoreAnswers(
       };
     }
 
-    if (isDictionaryWord(category.id, normalized)) {
+    // Each language has its own static dictionary; everything else is checked.
+    const known =
+      language === "en"
+        ? isEnglishDictionaryWord(category.id, normalized)
+        : isDictionaryWord(category.id, normalized);
+    if (known) {
       return { ...base, tier: "valid" as const, points: POINTS.valid, reason: "match" as const, isDuplicate: false };
     }
 
@@ -171,11 +180,12 @@ export function applyDuplicates(answers: readonly ScoredAnswer[]): ScoredAnswer[
 export function applyVerification(
   answers: readonly ScoredAnswer[],
   verdicts: ReadonlyMap<string, VerificationVerdict> | null,
+  language: Language = "mk",
 ): ScoredAnswer[] {
   const verdicted = answers.map((answer) => {
     if (!answer.needsVerification) return answer;
 
-    const verdict = verdictFor(verdicts, answer.categoryId, answer.normalized);
+    const verdict = verdictFor(verdicts, answer.categoryId, answer.normalized, language);
 
     if (!verdict || !verdict.valid) {
       return {
@@ -234,12 +244,23 @@ export function buildShareText(options: {
   answers: readonly ScoredAnswer[];
   rank?: number | null;
   speedBonus?: number;
+  language?: Language;
 }): string {
+  const language = options.language ?? "mk";
   const squares = options.answers.map((answer) => TIER_META[answer.tier].emoji).join("");
-  const bonus = options.speedBonus ? ` · ⚡ +${options.speedBonus}` : "";
-  const rank = options.rank != null ? ` | #${options.rank} денес` : "";
+  const bonus = options.speedBonus
+    ? translate(language, "shareBonus", { points: options.speedBonus })
+    : "";
+  const rank =
+    options.rank != null ? translate(language, "shareRank", { rank: options.rank }) : "";
   return [
-    `Брза географија #${options.dayNumber} — ${options.totalScore} поени (${formatStopwatch(options.elapsedMs)})${bonus}${rank}`,
+    translate(language, "shareDaily", {
+      day: options.dayNumber,
+      score: options.totalScore,
+      time: formatStopwatch(options.elapsedMs),
+      bonus,
+      rank,
+    }),
     squares,
   ].join("\n");
 }

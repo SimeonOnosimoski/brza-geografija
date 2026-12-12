@@ -1,3 +1,4 @@
+import type { Language } from "@/lib/i18n";
 import { normalizeAnswer } from "./normalize";
 import type { VerificationVerdict } from "./types";
 
@@ -5,7 +6,7 @@ import type { VerificationVerdict } from "./types";
  * Client-side ceiling: the route gives up after its own budget, but the free
  * Wikipedia fallback can add a few seconds when the LLM check fails.
  */
-const VERIFY_TIMEOUT_MS = 12000;
+const VERIFY_TIMEOUT_MS = 20000;
 
 export type VerificationEntry = {
   /** A classic category id or a room host's custom category name. */
@@ -19,11 +20,11 @@ type VerifyResponse = {
 };
 
 /**
- * A verdict belongs to one answer in one category, so the same word can be
- * accepted as a city and rejected as a river.
+ * A verdict belongs to one answer in one category and one language, so the
+ * same word can be accepted as a city and rejected as a river.
  */
-export function verdictKey(category: string, answer: string): string {
-  return `${category.toLowerCase()}\u0000${normalizeAnswer(answer)}`;
+export function verdictKey(category: string, answer: string, language: Language = "mk"): string {
+  return `${language}\\u0000${category.toLowerCase()}\\u0000${normalizeAnswer(answer, language)}`;
 }
 
 /** Verdict of one exact (category, answer) pair, or undefined if unknown. */
@@ -31,8 +32,9 @@ export function verdictFor(
   verdicts: ReadonlyMap<string, VerificationVerdict> | null,
   category: string,
   answer: string,
+  language: Language = "mk",
 ): VerificationVerdict | undefined {
-  return verdicts?.get(verdictKey(category, answer));
+  return verdicts?.get(verdictKey(category, answer, language));
 }
 
 /**
@@ -40,13 +42,14 @@ export function verdictFor(
  * call carries every answer of a round, so a room with eight players still
  * spends a single request instead of dozens.
  *
- * Returns a map keyed by (category, answer), or null when the check is
- * unavailable (no API key, timeout, network or malformed response). Never
+ * Returns a map keyed by (language, category, answer), or null when the check
+ * is unavailable (no API key, timeout, network or malformed response). Never
  * throws: the results screen must always render.
  */
 export async function requestVerification(
   letter: string,
   entries: readonly VerificationEntry[],
+  language: Language = "mk",
 ): Promise<Map<string, VerificationVerdict> | null> {
   if (entries.length === 0) return new Map();
 
@@ -57,7 +60,7 @@ export async function requestVerification(
     const response = await fetch("/api/verify", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ letter, entries }),
+      body: JSON.stringify({ letter, entries, lang: language }),
       signal: controller.signal,
     });
 
@@ -71,7 +74,7 @@ export async function requestVerification(
       if (typeof result?.category !== "string" || typeof result.valid !== "boolean") continue;
       const answer = typeof result.answer === "string" ? result.answer : "";
       if (!answer) continue;
-      verdicts.set(verdictKey(result.category, answer), { valid: result.valid });
+      verdicts.set(verdictKey(result.category, answer, language), { valid: result.valid });
     }
 
     return verdicts.size > 0 ? verdicts : null;

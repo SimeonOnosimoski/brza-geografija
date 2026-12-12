@@ -1,16 +1,23 @@
+import type { Language } from "@/lib/i18n";
 import {
-  DAILY_LETTERS,
   FIRST_CHALLENGE_DATE,
   MAX_ELAPSED_SECONDS,
   TIME_ZONE,
+  lettersFor,
 } from "./constants";
 
 const DAY_MS = 86_400_000;
 
-const MONTHS = [
-  "јануари", "февруари", "март", "април", "мај", "јуни",
-  "јули", "август", "септември", "октомври", "ноември", "декември",
-];
+const MONTHS: Record<Language, readonly string[]> = {
+  mk: [
+    "јануари", "февруари", "март", "април", "мај", "јуни",
+    "јули", "август", "септември", "октомври", "ноември", "декември",
+  ],
+  en: [
+    "January", "February", "March", "April", "May", "June",
+    "July", "August", "September", "October", "November", "December",
+  ],
+};
 
 const dateKeyFormatter = new Intl.DateTimeFormat("en-GB", {
   timeZone: TIME_ZONE,
@@ -66,10 +73,11 @@ function hashSeed(value: string): number {
   return hash >>> 0;
 }
 
-/** The one fixed letter of the day (never a hard letter). */
-export function getDailyLetter(dateKey: string): string {
-  const index = hashSeed(`brza-geografija:${dateKey}`) % DAILY_LETTERS.length;
-  return DAILY_LETTERS[index];
+/** The one fixed letter of the day for the chosen language's pool. */
+export function getDailyLetter(dateKey: string, language: Language = "mk"): string {
+  const pool = lettersFor(language);
+  const seed = language === "en" ? `fast-geography:${dateKey}` : `brza-geografija:${dateKey}`;
+  return pool[hashSeed(seed) % pool.length];
 }
 
 /** Milliseconds left until the next challenge (00:00 in Skopje). */
@@ -82,10 +90,10 @@ export function getMsUntilNextChallenge(now: Date = new Date()): number {
   return Math.max(0, DAY_MS - elapsed);
 }
 
-/** "24 ноември 2026" */
-export function formatDayLabel(dateKey: string): string {
+/** "24 ноември 2026" (mk) or "24 November 2026" (en). */
+export function formatDayLabel(dateKey: string, language: Language = "mk"): string {
   const [year, month, day] = dateKey.split("-").map(Number);
-  return `${day} ${MONTHS[month - 1] ?? ""} ${year}`.trim();
+  return `${day} ${MONTHS[language][month - 1] ?? ""} ${year}`.trim();
 }
 
 /**

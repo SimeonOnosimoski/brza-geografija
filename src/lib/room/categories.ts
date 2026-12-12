@@ -1,7 +1,7 @@
 import type { CategoryId } from "@/lib/game/types";
 import type { RoomCategory } from "./types";
 
-/** The first player to press СТОП gives everyone this long to finish. */
+/** The first player to press STOP gives everyone this long to finish. */
 export const STOP_SECONDS = 10;
 
 /** How long the host may still swap the letter at the start of a round. */

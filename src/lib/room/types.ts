@@ -28,7 +28,7 @@ export type MpRoom = {
   letter: string | null;
   usedLetters: string[];
   roundStartedAt: string | null;
-  /** Nickname of the player who pressed СТОП first. */
+  /** Nickname of the player who pressed STOP first. */
   stopTriggeredBy: string | null;
   stopDeadline: string | null;
 };
@@ -58,7 +58,7 @@ export type MpSubmission = {
   nickname: string;
   answers: Record<string, StoredAnswer>;
   /**
-   * Community „Одобри“ votes, keyed by answer slot: slot -> client ids.
+   * Community approval votes, keyed by answer slot: slot -> client ids.
    * A vote is always for one specific answer, never for the whole submission.
    */
   approvals: Record<string, string[]>;

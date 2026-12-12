@@ -1,6 +1,8 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { useLanguage } from "@/hooks/useLanguage";
+import { LanguageToggle } from "@/components/LanguageToggle";
 import { copyToClipboard } from "@/lib/clipboard";
 import { cn } from "@/lib/cn";
 import {
@@ -31,6 +33,7 @@ export function LobbyScreen({
   onSaveRounds,
   onStart,
 }: LobbyScreenProps) {
+  const { t, categoryName } = useLanguage();
   const [copied, setCopied] = useState(false);
   const [starting, setStarting] = useState(false);
 
@@ -59,9 +62,12 @@ export function LobbyScreen({
       <div className="lg:grid lg:grid-cols-2 lg:items-start lg:gap-6">
       <div className="flex flex-col">
       <header>
-        <p className="text-[10px] font-bold tracking-[0.18em] text-ink-soft uppercase">
-          Соба во живо
-        </p>
+        <div className="flex items-center justify-between gap-3">
+          <p className="text-[10px] font-bold tracking-[0.18em] text-ink-soft uppercase">
+            {t("liveRoom")}
+          </p>
+          <LanguageToggle />
+        </div>
         <div className="mt-1 flex items-end justify-between gap-3">
           <p className="font-mono text-[2.4rem] leading-none font-black tracking-[0.16em]">
             {room.id}
@@ -71,18 +77,16 @@ export function LobbyScreen({
             onClick={handleCopy}
             className="h-10 shrink-0 rounded-xl border border-line bg-surface px-3 text-[12px] font-bold text-ink transition active:translate-y-0.5"
           >
-            {copied ? "Копирано!" : "Копирај линк"}
+            {copied ? t("copied") : t("copyLink")}
           </button>
         </div>
-        <p className="mt-1.5 text-[11px] text-ink-soft">
-          /room/{room.id} · прати го линкот на Viber или WhatsApp
-        </p>
+        <p className="mt-1.5 text-[11px] text-ink-soft">{t("linkHint", { code: room.id })}</p>
       </header>
 
       <section className="mt-4 rounded-2xl border border-line bg-surface p-3.5">
         <div className="flex items-baseline justify-between gap-2">
           <h2 className="text-[10px] font-bold tracking-[0.14em] text-ink-soft uppercase">
-            Играчи
+            {t("players")}
           </h2>
           <span className="font-mono text-[11px] font-bold tabular-nums">{players.length}</span>
         </div>
@@ -95,21 +99,19 @@ export function LobbyScreen({
               <span className="min-w-0 flex-1 truncate text-sm font-semibold">
                 {player.nickname}
                 {player.clientId === me.clientId ? (
-                  <span className="ml-1.5 text-[10px] font-bold text-ink-soft">(ти)</span>
+                  <span className="ml-1.5 text-[10px] font-bold text-ink-soft">{t("you")}</span>
                 ) : null}
               </span>
               {player.clientId === room.hostClientId ? (
                 <span className="shrink-0 rounded-full bg-accent-soft px-2 py-0.5 text-[10px] font-bold text-accent">
-                  Домаќин
+                  {t("hostBadge")}
                 </span>
               ) : null}
             </li>
           ))}
         </ul>
         {!canStart ? (
-          <p className="mt-2 text-[11px] text-ink-soft">
-            Потребни се барем 2 играчи за да почне играта.
-          </p>
+          <p className="mt-2 text-[11px] text-ink-soft">{t("needTwoPlayers")}</p>
         ) : null}
       </section>
 
@@ -127,7 +129,7 @@ export function LobbyScreen({
       <div className="flex flex-col">
       <section className="mt-3 rounded-2xl border border-line bg-surface p-3.5 lg:mt-0">
         <h2 className="text-[10px] font-bold tracking-[0.14em] text-ink-soft uppercase">
-          Категории
+          {t("categories")}
         </h2>
         <div className="mt-2 flex flex-wrap gap-1.5">
           {fixed.map((category) => (
@@ -138,12 +140,12 @@ export function LobbyScreen({
               <span aria-hidden="true" className="text-[10px] text-ink-soft/60">
                 🔒
               </span>
-              {category.name}
+              {categoryName(category.name)}
             </span>
           ))}
         </div>
         <p className="mt-2 text-[10px] leading-relaxed text-ink-soft">
-          Четирите основни се заклучени. Домаќинот ги избира другите две.
+          {t("lockedCategoriesHint")}
         </p>
 
         <div className="mt-3 space-y-2.5">
@@ -167,7 +169,7 @@ export function LobbyScreen({
 
       <section className="mt-3 rounded-2xl border border-line bg-surface p-3.5">
         <h2 className="text-[10px] font-bold tracking-[0.14em] text-ink-soft uppercase">
-          Рунди
+          {t("rounds")}
         </h2>
         <div className="mt-2 flex gap-2">
           {ROUND_OPTIONS.map((rounds) => {
@@ -190,9 +192,7 @@ export function LobbyScreen({
             );
           })}
         </div>
-        <p className="mt-2 text-[10px] text-ink-soft">
-          Секоја рунда е нова буква, иста за сите во собата.
-        </p>
+        <p className="mt-2 text-[10px] text-ink-soft">{t("roundsHint")}</p>
       </section>
       </div>
       </div>
@@ -220,10 +220,12 @@ type StartActionProps = {
 };
 
 function StartAction({ isHost, canStart, starting, onStart }: StartActionProps) {
+  const { t } = useLanguage();
+
   if (!isHost) {
     return (
       <p className="pb-1 text-center text-[12px] font-semibold text-ink-soft">
-        Чекаме домаќинот да ја започне играта…
+        {t("waitingHostStart")}
       </p>
     );
   }
@@ -236,12 +238,10 @@ function StartAction({ isHost, canStart, starting, onStart }: StartActionProps) 
         disabled={!canStart || starting}
         className="h-14 w-full rounded-2xl bg-accent px-4 text-[15px] font-bold text-white shadow-[0_6px_0_#3f2bb3] transition active:translate-y-0.5 active:shadow-[0_4px_0_#3f2bb3] disabled:bg-ink/25 disabled:shadow-none"
       >
-        {starting ? "Се започнува…" : "Започни игра"}
+        {starting ? t("starting") : t("startGame")}
       </button>
       <p className="mt-2 text-center text-[11px] text-ink-soft">
-        {canStart
-          ? "Првата буква се открива веднаш по започнувањето."
-          : "Чекаме уште барем еден играч."}
+        {canStart ? t("startHintReady") : t("startHintWaiting")}
       </p>
     </>
   );
@@ -260,6 +260,7 @@ function ChosenCategoryEditor({
   editable,
   onCommit,
 }: ChosenCategoryEditorProps) {
+  const { t, categoryName } = useLanguage();
   const [value, setValue] = useState(initialName);
   const timer = useRef<number | null>(null);
 
@@ -284,15 +285,15 @@ function ChosenCategoryEditor({
     <div className="rounded-xl border border-line bg-paper p-2.5">
       <div className="flex items-baseline justify-between gap-2">
         <span className="text-[10px] font-bold tracking-[0.12em] text-ink-soft uppercase">
-          Слот {slot}
+          {t("slotLabel", { slot })}
         </span>
         {activePreset ? (
           <span className="rounded-full bg-accent-soft px-2 py-0.5 text-[10px] font-bold text-accent">
-            {activePreset.classicId ? "речник" : "слободна"}
+            {activePreset.classicId ? t("badgeDictionary") : t("badgeFree")}
           </span>
         ) : (
           <span className="rounded-full bg-ink/5 px-2 py-0.5 text-[10px] font-bold text-ink-soft">
-            слободна
+            {t("badgeFree")}
           </span>
         )}
       </div>
@@ -312,7 +313,7 @@ function ChosenCategoryEditor({
                     : "border-line bg-surface text-ink",
                 )}
               >
-                {preset.name}
+                {categoryName(preset.name)}
               </button>
             ))}
           </div>
@@ -321,15 +322,15 @@ function ChosenCategoryEditor({
             value={value}
             maxLength={MAX_CATEGORY_LENGTH}
             onChange={(event) => push(event.target.value)}
-            placeholder="Или напиши своја категорија"
+            placeholder={t("categoryPlaceholder")}
             autoComplete="off"
             spellCheck={false}
-            aria-label={`Категорија за слот ${slot}`}
+            aria-label={t("categorySlotLabel", { slot })}
             className="mt-2 h-10 w-full rounded-lg border border-line bg-surface px-3 text-sm font-medium text-ink outline-none transition placeholder:text-ink-soft/40 focus:border-accent focus:ring-4 focus:ring-accent/15"
           />
         </>
       ) : (
-        <p className="mt-1.5 text-sm font-bold">{value}</p>
+        <p className="mt-1.5 text-sm font-bold">{categoryName(value)}</p>
       )}
     </div>
   );

@@ -270,11 +270,13 @@ const GENERIC_ANSWERS: readonly string[] = [
   "фудбалери",
 ];
 
-const GENERIC_INDEX: ReadonlySet<string> = new Set(GENERIC_ANSWERS.map(normalizeAnswer));
+const GENERIC_INDEX: ReadonlySet<string> = new Set(
+  GENERIC_ANSWERS.map((word) => normalizeAnswer(word, "mk")),
+);
 
 /** Vowel-less stems, so „реките“ still resolves to „река“. */
 const GENERIC_STEMS: ReadonlySet<string> = new Set(
-  GENERIC_ANSWERS.map(normalizeAnswer).map((word) =>
+  GENERIC_ANSWERS.map((word) => normalizeAnswer(word, "mk")).map((word) =>
     word.length >= 4 ? word.replace(/[аеиоу]$/u, "") : word,
   ),
 );

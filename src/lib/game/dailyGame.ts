@@ -1,3 +1,4 @@
+import type { Language } from "@/lib/i18n";
 import { DAILY_CATEGORIES, MAX_ELAPSED_SECONDS } from "./constants";
 import { getDailyLetter, getDayNumber, getSkopjeDateKey } from "./daily";
 import {
@@ -10,15 +11,19 @@ import {
 import { transliterate } from "./transliterate";
 import type { DailySession, VerificationVerdict } from "./types";
 
-/** A fresh challenge for the given Skopje date. */
-export function startSession(options: { now?: number; dateKey?: string } = {}): DailySession {
+/** A fresh challenge for the given Skopje date and language. */
+export function startSession(
+  options: { now?: number; dateKey?: string; language?: Language } = {},
+): DailySession {
   const now = options.now ?? Date.now();
+  const language = options.language ?? "mk";
   const dateKey = options.dateKey ?? getSkopjeDateKey(new Date(now));
 
   return {
+    language,
     dateKey,
     dayNumber: getDayNumber(dateKey),
-    letter: getDailyLetter(dateKey),
+    letter: getDailyLetter(dateKey, language),
     startedAt: now,
     finishedAt: null,
     finishedBy: null,
@@ -29,14 +34,18 @@ export function startSession(options: { now?: number; dateKey?: string } = {}): 
   };
 }
 
-/** Freeze the score sheet; the round ends only when the player taps „Завршив“. */
+/** Freeze the score sheet; the round ends only when the player taps the finish button. */
 export function finishSession(session: DailySession, finishedAt: number): DailySession {
-  // Anything still half-typed in Latin resolves here, so the score sheet, the
-  // leaderboard row and the share card all hold clean Cyrillic answers.
+  // Macedonian: anything still half-typed in Latin resolves here, so the score
+  // sheet, the leaderboard row and the share card hold clean Cyrillic answers.
+  const language = session.language ?? "mk";
   const answers = Object.fromEntries(
-    Object.entries(session.answers).map(([categoryId, value]) => [categoryId, transliterate(value)]),
+    Object.entries(session.answers).map(([categoryId, value]) => [
+      categoryId,
+      language === "en" ? value : transliterate(value),
+    ]),
   );
-  const results = applyDuplicates(scoreAnswers(answers, session.letter, DAILY_CATEGORIES));
+  const results = applyDuplicates(scoreAnswers(answers, session.letter, DAILY_CATEGORIES, language));
   // Answers still waiting for the API score 0 here, so the bonus is provisional
   // and is recomputed by applyVerificationToSession once every verdict is in.
   const speedBonus = computeSpeedBonus(results, Math.max(0, finishedAt - session.startedAt));
@@ -56,7 +65,7 @@ export function applyVerificationToSession(
   session: DailySession,
   verdicts: ReadonlyMap<string, VerificationVerdict> | null,
 ): DailySession {
-  const results = applyVerification(session.results ?? [], verdicts);
+  const results = applyVerification(session.results ?? [], verdicts, session.language ?? "mk");
   const speedBonus = computeSpeedBonus(results, getElapsedMs(session));
   return {
     ...session,

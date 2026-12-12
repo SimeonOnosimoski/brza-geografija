@@ -1,3 +1,4 @@
+import type { Language } from "@/lib/i18n";
 import { isGenericAnswer } from "./dictionary";
 import { normalizeAnswer } from "./normalize";
 import { getSupabase, withTimeout } from "./supabase";
@@ -5,7 +6,7 @@ import { getSupabase, withTimeout } from "./supabase";
 /**
  * Self-learning word list (`public.verified_words`).
  *
- * A word the room confirmed with „Одобри“ is stored here and accepted straight
+ * A word the room confirmed with its approval vote is stored here and accepted straight
  * away from then on — in multiplayer and in the daily challenge, because both
  * paths go through the same canonical category key. The list is what a purely
  * static dictionary cannot do: it grows with the players.
@@ -40,33 +41,41 @@ const CLASSIC_KEYS: Readonly<Record<string, string>> = {
 };
 
 /**
- * „Држава“, „drzava“ and a host's „ДРЖАВА “ all mean the same bucket; any other
+ * The Macedonian name, its Latin form "drzava" and a host's uppercase spelling all
+ * mean the same bucket; any other
  * category (a room's custom name) keeps its trimmed lowercase text, so the same
  * host wording finds the same learned words.
  */
-export function canonicalCategoryKey(raw: string): string {
+export function canonicalCategoryKey(raw: string, language: Language = "mk"): string {
   const value = raw
     .normalize("NFC")
     .replace(/\s+/g, " ")
     .trim()
     .toLowerCase();
   if (!value) return "";
-  return CLASSIC_KEYS[value] ?? value;
+  const key = CLASSIC_KEYS[value] ?? value;
+  // English words are stored apart from Macedonian ones in the same table.
+  return language === "en" ? `en:${key}` : key;
 }
 
-/** Spacing-free form: „бела мечка“ → „беламечка“. */
+/** Spacing-free form: a two-word answer is joined into one string. */
 function collapse(word: string): string {
   return word.replace(/[\s-]+/g, "");
 }
 
 /** Key under which a `(category, word)` pair is remembered. */
-export function verifiedWordKey(category: string, word: string): string {
-  return `${canonicalCategoryKey(category)}\u0000${normalizeAnswer(word)}`;
+export function verifiedWordKey(category: string, word: string, language: Language = "mk"): string {
+  return `${canonicalCategoryKey(category, language)}\u0000${normalizeAnswer(word, language)}`;
 }
 
-function remember(set: Set<string>, category: string, word: string): void {
-  const key = canonicalCategoryKey(category);
-  const normalized = normalizeAnswer(word);
+function remember(
+  set: Set<string>,
+  category: string,
+  word: string,
+  language: Language = "mk",
+): void {
+  const key = canonicalCategoryKey(category, language);
+  const normalized = normalizeAnswer(word, language);
   if (!key || !normalized) return;
   set.add(`${key}\u0000${normalized}`);
   const collapsed = collapse(normalized);
@@ -78,9 +87,10 @@ export function isLearned(
   learned: ReadonlySet<string>,
   category: string,
   word: string,
+  language: Language = "mk",
 ): boolean {
-  const key = canonicalCategoryKey(category);
-  const normalized = normalizeAnswer(word);
+  const key = canonicalCategoryKey(category, language);
+  const normalized = normalizeAnswer(word, language);
   if (!key || !normalized) return false;
   if (learned.has(`${key}\u0000${normalized}`)) return true;
   const collapsed = collapse(normalized);
@@ -94,6 +104,7 @@ export function isLearned(
  */
 export async function findVerifiedWords(
   items: ReadonlyArray<{ category: string; word: string }>,
+  language: Language = "mk",
   timeoutMs = LOOKUP_TIMEOUT_MS,
 ): Promise<Set<string>> {
   const found = new Set<string>();
@@ -104,8 +115,8 @@ export async function findVerifiedWords(
   const words = new Set<string>();
 
   for (const item of items) {
-    const category = canonicalCategoryKey(item.category);
-    const word = normalizeAnswer(item.word);
+    const category = canonicalCategoryKey(item.category, language);
+    const word = normalizeAnswer(item.word, language);
     if (!category || !word) continue;
     categories.add(category);
     words.add(word);
@@ -128,7 +139,7 @@ export async function findVerifiedWords(
   const rows = (result?.data ?? []) as Array<{ category?: unknown; normalized_word?: unknown }>;
   for (const row of rows) {
     if (typeof row.category !== "string" || typeof row.normalized_word !== "string") continue;
-    remember(found, row.category, row.normalized_word);
+    remember(found, row.category, row.normalized_word, language);
   }
 
   return found;
@@ -149,13 +160,17 @@ export async function learnVerifiedWord(input: {
   letter: string;
   /** 2 for a room of 3+ players, 1 for a two-player room. */
   weight: number;
+  /** The word's language; English words are stored apart. */
+  language?: Language;
 }): Promise<void> {
   const supabase = getSupabase();
   if (!supabase) return;
 
-  const category = canonicalCategoryKey(input.category);
-  const word = normalizeAnswer(input.word);
-  if (!category || !word || isGenericAnswer(word)) return;
+  const language = input.language ?? "mk";
+  const category = canonicalCategoryKey(input.category, language);
+  const word = normalizeAnswer(input.word, language);
+  if (!category || !word) return;
+  if (language === "mk" && isGenericAnswer(word)) return;
   if (word.length < 2 || word.length > 60) return;
 
   const existing = await withTimeout(

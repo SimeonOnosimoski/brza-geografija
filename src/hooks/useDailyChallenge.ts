@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useSyncExternalStore } from "react";
+import { useLanguage } from "@/hooks/useLanguage";
 import {
   finishChallenge as finishChallengeAction,
   getServerSnapshot,
@@ -12,27 +13,35 @@ import {
 } from "@/lib/game/dailyStore";
 
 /**
- * Owns the single daily attempt: hydration from localStorage, live answers,
- * finishing and persistence. Screens stay free of storage concerns.
+ * Owns the daily attempt for the current language: hydration from
+ * localStorage, live answers, finishing and persistence. Screens stay free of
+ * storage concerns.
  */
 export function useDailyChallenge() {
-  const state = useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
+  const { language } = useLanguage();
+
+  const readSnapshot = useCallback(() => getSnapshot(language), [language]);
+  const readServerSnapshot = useCallback(() => getServerSnapshot(language), [language]);
+  const state = useSyncExternalStore(subscribe, readSnapshot, readServerSnapshot);
 
   useEffect(() => {
-    hydrate();
-  }, []);
+    hydrate(language);
+  }, [language]);
 
   const startChallenge = useCallback(() => {
-    startChallengeAction();
-  }, []);
+    startChallengeAction(language);
+  }, [language]);
 
-  const setAnswer = useCallback((categoryId: string, text: string) => {
-    setAnswerAction(categoryId, text);
-  }, []);
+  const setAnswer = useCallback(
+    (categoryId: string, text: string) => {
+      setAnswerAction(language, categoryId, text);
+    },
+    [language],
+  );
 
   const finishChallenge = useCallback(() => {
-    finishChallengeAction();
-  }, []);
+    finishChallengeAction(language);
+  }, [language]);
 
   return { state, startChallenge, setAnswer, finishChallenge };
 }

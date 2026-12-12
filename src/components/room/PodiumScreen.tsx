@@ -1,7 +1,9 @@
 "use client";
 
 import { useMemo } from "react";
+import { useLanguage } from "@/hooks/useLanguage";
 import { ShareButton } from "@/components/game/ShareButton";
+import { LanguageToggle } from "@/components/LanguageToggle";
 import { cn } from "@/lib/cn";
 import type { MpPlayer, MpRoom } from "@/lib/room/types";
 
@@ -16,6 +18,7 @@ type PodiumScreenProps = {
 };
 
 export function PodiumScreen({ room, players, me, isHost, onRestart }: PodiumScreenProps) {
+  const { t } = useLanguage();
   const ranked = useMemo(
     () => [...players].sort((a, b) => b.score - a.score || a.nickname.localeCompare(b.nickname)),
     [players],
@@ -25,22 +28,26 @@ export function PodiumScreen({ room, players, me, isHost, onRestart }: PodiumScr
   const podium = ranked.slice(0, 3);
 
   const shareText = [
-    "Брза географија — Игра со пријатели",
-    `Соба ${room.id} · ${room.totalRounds} рунди`,
+    t("shareRoomTitle"),
+    t("shareRoomLine", { code: room.id, rounds: room.totalRounds }),
     ...podium.map((player, index) => `${MEDALS[index]} ${player.nickname} — ${player.score}`),
   ].join("\n");
 
   return (
     <div className="mx-auto flex min-h-dvh w-full max-w-md flex-col px-4 pt-6 pb-40 md:max-w-3xl md:px-8 lg:max-w-5xl">
       <header>
-        <p className="text-[10px] font-bold tracking-[0.18em] text-ink-soft uppercase">
-          Соба {room.id} · крај на играта
-        </p>
-        <h1 className="mt-1 text-3xl font-black tracking-tight">Конечни резултати</h1>
+        <div className="flex items-center justify-between gap-3">
+          <p className="text-[10px] font-bold tracking-[0.18em] text-ink-soft uppercase">
+            {t("roomEnd", { code: room.id })}
+          </p>
+          <LanguageToggle />
+        </div>
+        <h1 className="mt-1 text-3xl font-black tracking-tight">{t("finalResults")}</h1>
         {myPlace > 0 ? (
           <p className="mt-1 text-sm font-semibold text-ink-soft">
-            Твоето место: <span className="font-mono text-ink">#{myPlace}</span> од{" "}
-            {ranked.length}
+            <span className="font-mono text-ink">
+              {t("yourPlaceLine", { place: myPlace, total: ranked.length })}
+            </span>
           </p>
         ) : null}
       </header>
@@ -61,11 +68,11 @@ export function PodiumScreen({ room, players, me, isHost, onRestart }: PodiumScr
               <p className="truncate text-sm font-bold">
                 {player.nickname}
                 {player.clientId === me.clientId ? (
-                  <span className="ml-1.5 text-[10px] font-bold text-ink-soft">(ти)</span>
+                  <span className="ml-1.5 text-[10px] font-bold text-ink-soft">{t("you")}</span>
                 ) : null}
               </p>
               <p className="text-[10px] tracking-[0.1em] text-ink-soft uppercase">
-                {index === 0 ? "Победник" : `${index + 1}. место`}
+                {index === 0 ? t("winner") : t("placeN", { place: index + 1 })}
               </p>
             </div>
             <span className="font-mono text-xl font-black tabular-nums">{player.score}</span>
@@ -76,7 +83,7 @@ export function PodiumScreen({ room, players, me, isHost, onRestart }: PodiumScr
       {ranked.length > 3 ? (
         <section className="mt-3 rounded-2xl border border-line bg-surface p-3.5">
           <h2 className="text-[10px] font-bold tracking-[0.14em] text-ink-soft uppercase">
-            Останати
+            {t("others")}
           </h2>
           <ul className="mt-2 space-y-1">
             {ranked.slice(3).map((player, index) => (
@@ -92,9 +99,7 @@ export function PodiumScreen({ room, players, me, isHost, onRestart }: PodiumScr
         </section>
       ) : null}
 
-      <p className="mt-3 text-[11px] leading-relaxed text-ink-soft">
-        Сподели само пласманот — поените се доволни, одговорите остануваат во собата.
-      </p>
+      <p className="mt-3 text-[11px] leading-relaxed text-ink-soft">{t("podiumShareNote")}</p>
 
       <footer className="fixed inset-x-0 bottom-0 z-20 border-t border-line bg-paper/95 px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] backdrop-blur">
         <div className="mx-auto w-full max-w-md space-y-2 md:max-w-2xl lg:max-w-3xl">
@@ -105,12 +110,10 @@ export function PodiumScreen({ room, players, me, isHost, onRestart }: PodiumScr
               onClick={() => void onRestart()}
               className="h-12 w-full rounded-xl border border-ink/15 bg-paper text-sm font-bold text-ink transition active:translate-y-0.5"
             >
-              Играј повторно
+              {t("playAgain")}
             </button>
           ) : (
-            <p className="text-center text-[11px] text-ink-soft">
-              Домаќинот може да ја ресетира собата за нова игра.
-            </p>
+            <p className="text-center text-[11px] text-ink-soft">{t("hostCanReset")}</p>
           )}
         </div>
       </footer>

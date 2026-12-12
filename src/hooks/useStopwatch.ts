@@ -9,7 +9,7 @@ const MAX_ELAPSED_MS = MAX_ELAPSED_SECONDS * 1000;
  * Elapsed time since `startedAt`, counted up from the stored timestamp rather
  * than from mount time, so refreshing the page keeps the clock running where it
  * was instead of restarting it. There is no deadline: the round ends only when
- * the player taps „Завршив“.
+ * the player taps the finish button.
  */
 export function useStopwatch(startedAt: number | null, tickMs = 250): number {
   const [elapsedMs, setElapsedMs] = useState(() =>

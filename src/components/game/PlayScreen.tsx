@@ -1,11 +1,13 @@
 "use client";
 
 import { useEffect } from "react";
+import { useLanguage } from "@/hooks/useLanguage";
 import { useStopwatch } from "@/hooks/useStopwatch";
 import { cn } from "@/lib/cn";
 import { DAILY_CATEGORIES } from "@/lib/game/constants";
 import { formatStopwatch } from "@/lib/game/daily";
 import type { DailySession } from "@/lib/game/types";
+import { LanguageToggle } from "@/components/LanguageToggle";
 import { AnswerField } from "./AnswerField";
 import { LetterTile } from "./LetterTile";
 
@@ -16,12 +18,13 @@ type PlayScreenProps = {
 };
 
 export function PlayScreen({ session, onAnswerChange, onFinish }: PlayScreenProps) {
+  const { t, categoryName } = useLanguage();
   // Counts up from the saved start timestamp, so a reload keeps the clock going.
   const elapsedMs = useStopwatch(session.startedAt);
   const lastIndex = DAILY_CATEGORIES.length - 1;
 
-  // The round starts right after tapping "Започни", so this focus keeps the
-  // mobile keyboard open instead of making the player tap the first field.
+  // The round starts right after tapping "Start", so this focus keeps the mobile
+  // keyboard open instead of making the player tap the first field.
   useEffect(() => {
     const node = document.getElementById(`answer-${DAILY_CATEGORIES[0].id}`);
     node?.focus({ preventScroll: false });
@@ -60,11 +63,11 @@ export function PlayScreen({ session, onAnswerChange, onFinish }: PlayScreenProp
           <div className="min-w-0 flex-1">
             <div className="flex items-baseline justify-between gap-2">
               <p className="text-[11px] font-bold tracking-[0.14em] text-ink-soft uppercase">
-                Ден #{session.dayNumber}
+                {t("dayLabel", { day: session.dayNumber })}
               </p>
               <p className="flex items-baseline gap-1.5">
                 <span className="text-[10px] font-bold tracking-[0.12em] text-ink-soft uppercase">
-                  Време
+                  {t("timeLabel")}
                 </span>
                 <span
                   role="timer"
@@ -76,13 +79,13 @@ export function PlayScreen({ session, onAnswerChange, onFinish }: PlayScreenProp
               </p>
             </div>
           </div>
+          <LanguageToggle />
         </div>
       </header>
 
       <main className="mx-auto w-full max-w-md flex-1 px-4 pt-4 pb-32 md:max-w-3xl md:px-8 lg:max-w-5xl">
         <p className="mb-4 text-sm leading-relaxed text-ink-soft">
-          Сите одговори започнуваат со буквата{" "}
-          <span className="font-black text-ink">{session.letter}</span>.
+          {t("answersStartWith")} <span className="font-black text-ink">{session.letter}</span>.
         </p>
 
         <div className="grid grid-cols-1 gap-3 md:grid-cols-2 md:gap-4">
@@ -90,7 +93,7 @@ export function PlayScreen({ session, onAnswerChange, onFinish }: PlayScreenProp
             <AnswerField
               key={category.id}
               id={`answer-${category.id}`}
-              label={category.name}
+              label={categoryName(category.name)}
               letter={session.letter}
               value={session.answers[category.id] ?? ""}
               autoFocus={index === 0}
@@ -107,13 +110,11 @@ export function PlayScreen({ session, onAnswerChange, onFinish }: PlayScreenProp
           <button
             type="button"
             onClick={onFinish}
-            className="h-14 w-full rounded-2xl bg-accent text-base font-bold text-white shadow-[0_6px_0_#3f2bb3] transition active:translate-y-0.5 active:shadow-[0_4px_0_#3f2bb3]"
+            className="h-14 w-full rounded-2xl bg-accent px-4 text-base font-bold text-white shadow-[0_6px_0_#3f2bb3] transition active:translate-y-0.5 active:shadow-[0_4px_0_#3f2bb3]"
           >
-            Завршив
+            {t("finish")}
           </button>
-          <p className="mt-2 text-center text-[11px] text-ink-soft">
-            Нема временско ограничување — притисни „Завршив“ кога ќе завршиш.
-          </p>
+          <p className="mt-2 text-center text-[11px] text-ink-soft">{t("finishHint")}</p>
         </div>
       </footer>
     </div>

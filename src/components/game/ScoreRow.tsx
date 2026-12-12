@@ -1,14 +1,22 @@
 "use client";
 
+import { useLanguage } from "@/hooks/useLanguage";
 import { cn } from "@/lib/cn";
-import { REASON_LABELS, TIER_META } from "@/lib/game/scoring";
-import type { ScoredAnswer } from "@/lib/game/types";
+import { TIER_META } from "@/lib/game/scoring";
+import type { ScoreTier, ScoredAnswer } from "@/lib/game/types";
 
 const TIER_STYLES: Record<ScoredAnswer["tier"], string> = {
   valid: "bg-emerald-100 text-emerald-800",
   duplicate: "bg-orange-100 text-orange-900",
   miss: "bg-bad/10 text-bad",
   invalid: "bg-bad/10 text-bad",
+};
+
+const TIER_KEYS: Record<ScoreTier, "tierValid" | "tierDuplicate" | "tierMiss" | "tierInvalid"> = {
+  valid: "tierValid",
+  duplicate: "tierDuplicate",
+  miss: "tierMiss",
+  invalid: "tierInvalid",
 };
 
 type ScoreRowProps = {
@@ -19,18 +27,19 @@ type ScoreRowProps = {
 };
 
 export function ScoreRow({ answer, letter, rarity }: ScoreRowProps) {
+  const { t, categoryName } = useLanguage();
   const isEmpty = answer.text.length === 0;
   const meta = TIER_META[answer.tier];
 
   const hint =
     answer.reason === "wrong-letter"
-      ? `Не започнува со буквата ${letter}`
+      ? t("wrongLetterWith", { letter })
       : answer.reason === "too-short"
-        ? REASON_LABELS["too-short"]
+        ? t("reasonTooShort")
         : answer.tier === "duplicate"
-          ? REASON_LABELS.duplicate
+          ? t("reasonDuplicate")
           : answer.reason === "rejected" || answer.reason === "unverified"
-            ? REASON_LABELS[answer.reason]
+            ? t(answer.reason === "rejected" ? "reasonRejected" : "reasonUnverified")
             : null;
 
   return (
@@ -38,7 +47,7 @@ export function ScoreRow({ answer, letter, rarity }: ScoreRowProps) {
       <div className="flex items-start gap-3">
         <div className="min-w-0 flex-1">
           <p className="text-[10px] font-bold tracking-[0.12em] text-ink-soft uppercase">
-            {answer.categoryName}
+            {categoryName(answer.categoryName)}
           </p>
           <p
             className={cn(
@@ -46,14 +55,14 @@ export function ScoreRow({ answer, letter, rarity }: ScoreRowProps) {
               isEmpty ? "text-ink-soft/50" : "font-medium text-ink",
             )}
           >
-            {isEmpty ? "Нема одговор" : answer.text}
+            {isEmpty ? t("noAnswer") : answer.text}
           </p>
           {hint ? <p className="mt-1 text-[11px] leading-relaxed text-ink-soft">{hint}</p> : null}
           {rarity ? (
             <p className="mt-1 text-[11px] font-semibold text-accent">
               {rarity.count <= 1
-                ? "Прв што го напишал денес!"
-                : `Го напишале ${rarity.percent}% од играчите`}
+                ? t("firstToday")
+                : t("rarityPercent", { percent: rarity.percent })}
             </p>
           ) : null}
         </div>
@@ -64,7 +73,7 @@ export function ScoreRow({ answer, letter, rarity }: ScoreRowProps) {
           )}
         >
           <span aria-hidden="true">{meta.emoji}</span>
-          {meta.label}
+          {t(TIER_KEYS[answer.tier])}
           <span className="font-mono">{answer.points}</span>
         </span>
       </div>

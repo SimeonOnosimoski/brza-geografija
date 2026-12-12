@@ -1,3 +1,4 @@
+import type { Language } from "@/lib/i18n";
 import type { Category } from "./types";
 
 export const TIME_ZONE = "Europe/Skopje";
@@ -25,6 +26,26 @@ export const HARD_LETTERS: readonly string[] = ["Ѓ", "Ѕ", "Љ", "Њ", "Ќ", "�
 export const DAILY_LETTERS: readonly string[] = MACEDONIAN_ALPHABET.filter(
   (letter) => !HARD_LETTERS.includes(letter),
 );
+
+/** The 26 letters of the English alphabet. */
+export const ENGLISH_ALPHABET: readonly string[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZ".split("");
+
+/** Letters that rarely start a common English answer are never drawn. */
+export const ENGLISH_EXCLUDED_LETTERS: readonly string[] = ["Q", "W", "X", "Y"];
+
+export const ENGLISH_DAILY_LETTERS: readonly string[] = ENGLISH_ALPHABET.filter(
+  (letter) => !ENGLISH_EXCLUDED_LETTERS.includes(letter),
+);
+
+/** The letters a round may draw in the chosen language. */
+export function lettersFor(language: Language): readonly string[] {
+  return language === "en" ? ENGLISH_DAILY_LETTERS : DAILY_LETTERS;
+}
+
+/** A Latin letter means an English room; Cyrillic means a Macedonian one. */
+export function languageForLetter(letter: string): Language {
+  return /^[A-Z]$/.test(letter) ? "en" : "mk";
+}
 
 /** The six fixed categories of every daily challenge. */
 export const DAILY_CATEGORIES: readonly Category[] = [

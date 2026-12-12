@@ -1,8 +1,10 @@
 "use client";
 
 import { useState } from "react";
+import { useLanguage } from "@/hooks/useLanguage";
 import { AnswerField } from "@/components/game/AnswerField";
 import { LetterTile } from "@/components/game/LetterTile";
+import { LanguageToggle } from "@/components/LanguageToggle";
 import { cn } from "@/lib/cn";
 import { formatStopwatch } from "@/lib/game/daily";
 import { STOP_SECONDS } from "@/lib/room/categories";
@@ -21,7 +23,7 @@ type RoundScreenProps = {
   onReroll: () => Promise<void>;
   onAnswerChange: (slot: string, value: string) => void;
   onStop: () => void;
-  /** „Завршив (Испрати)“ during someone else's countdown. */
+  /** "I'm done (send)" during someone else's countdown. */
   onSubmit: () => void;
 };
 
@@ -38,6 +40,7 @@ export function RoundScreen({
   onStop,
   onSubmit,
 }: RoundScreenProps) {
+  const { t, categoryName } = useLanguage();
   const [rerolling, setRerolling] = useState(false);
   const letter = room.letter ?? "";
   const startedAt = room.roundStartedAt ? Date.parse(room.roundStartedAt) : now;
@@ -53,7 +56,7 @@ export function RoundScreen({
   const allFilled = filled === room.categories.length;
   const stopper = room.stopTriggeredBy ?? "";
   const lastIndex = room.categories.length - 1;
-  /** A СТОП! by someone else never locks my fields — only the clock does. */
+  /** A STOP! by someone else never locks my fields — only the clock does. */
   const timeUp = deadline !== null && now >= deadline;
   const locked = hasSubmitted || timeUp;
   const countingDown = stopped && !hasSubmitted && !timeUp;
@@ -86,13 +89,13 @@ export function RoundScreen({
               disabled={rerolling}
               className="h-9 shrink-0 rounded-xl border border-accent/40 bg-accent-soft px-2.5 text-[11px] font-bold text-accent transition active:translate-y-0.5 disabled:opacity-60"
             >
-              🎲 Смени буква
+              {t("reroll")}
             </button>
           ) : null}
           <div className="min-w-0 flex-1">
             <div className="flex items-baseline justify-between gap-2">
               <p className="truncate text-[11px] font-bold tracking-[0.12em] text-ink-soft uppercase">
-                Рунда {room.round}/{room.totalRounds} · {room.id}
+                {t("roundLabel", { round: room.round, total: room.totalRounds, code: room.id })}
               </p>
               <span className="font-mono text-base font-black tabular-nums text-ink">
                 {formatStopwatch(elapsed)}
@@ -118,39 +121,41 @@ export function RoundScreen({
               })}
             </div>
           </div>
+          <LanguageToggle />
         </div>
       </header>
 
       <main className="mx-auto w-full max-w-md flex-1 px-4 pt-4 pb-32 md:max-w-3xl md:px-8 lg:max-w-5xl">
         {countingDown ? (
           <div className="mb-4 rounded-2xl bg-flame px-3.5 py-3 text-white shadow-[0_4px_0_#a8430f]">
-            <p className="text-sm font-bold">{stopper} стисна СТОП!</p>
+            <p className="text-sm font-bold">{t("stopBy", { name: stopper })}</p>
             <p className="mt-0.5 text-[13px] font-semibold text-white/90">
-              Имаш уште {remaining ?? 0}с да допишеш!
+              {t("stopRemaining", { seconds: remaining ?? 0 })}
             </p>
           </div>
         ) : hasSubmitted ? (
           <div className="mb-4 rounded-2xl border border-good/40 bg-good/10 px-3.5 py-3">
-            <p className="text-sm font-bold text-good">Одговорите се испратени.</p>
+            <p className="text-sm font-bold text-good">{t("submitted")}</p>
             <p className="mt-0.5 text-[11px] text-ink-soft">
-              {stopper ? `${stopper} стисна СТОП!` : "Одговорите се заклучени."}{" "}
+              {stopper ? t("stopBy", { name: stopper }) : t("answersLocked")}{" "}
               {remaining && remaining > 0
-                ? `Уште ${remaining}с за другите играчи.`
-                : "Се проверуваат одговорите…"}
+                ? t("waitingOthers", { seconds: remaining })
+                : t("checkingShort")}
             </p>
           </div>
         ) : (
-          <p className="mb-4 text-sm leading-relaxed text-ink-soft">
-            {timeUp ? (
-              "Времето истече — ги праќаме твоите одговори…"
-            ) : (
-              <>
-                Сите одговори започнуваат со{" "}
-                <span className="font-black text-ink">{letter}</span>. Кога некој ќе стисне
-                „СТОП!“, имаш уште {STOP_SECONDS} секунди да допишеш.
-              </>
-            )}
-          </p>
+          <div className="mb-4">
+            <p className="text-sm leading-relaxed text-ink-soft">
+              {timeUp ? (
+                t("timeUpSending")
+              ) : (
+                <>
+                  {t("answersStartWith")} <span className="font-black text-ink">{letter}</span>.{" "}
+                  {t("stopRule", { seconds: STOP_SECONDS })}
+                </>
+              )}
+            </p>
+          </div>
         )}
 
         <div className={cn("grid grid-cols-1 gap-3 transition md:grid-cols-2 md:gap-4", locked && "opacity-70")}>
@@ -158,7 +163,7 @@ export function RoundScreen({
             <AnswerField
               key={category.slot}
               id={`mp-answer-${category.slot}`}
-              label={category.name}
+              label={categoryName(category.name)}
               letter={letter}
               value={answers[String(category.slot)] ?? ""}
               disabled={locked}
@@ -178,7 +183,7 @@ export function RoundScreen({
               onClick={onSubmit}
               className="h-14 w-full rounded-2xl bg-flame px-4 text-base font-black tracking-wide text-white shadow-[0_6px_0_#a8430f] transition active:translate-y-0.5 active:shadow-[0_4px_0_#a8430f]"
             >
-              Завршив (Испрати)
+              {t("submitButton")}
             </button>
           ) : (
             <button
@@ -194,23 +199,22 @@ export function RoundScreen({
                     : "bg-accent shadow-[0_6px_0_#3f2bb3] active:translate-y-0.5 active:shadow-[0_4px_0_#3f2bb3]",
               )}
             >
-              {hasSubmitted
-                ? "Испратено ✓"
-                : allFilled
-                  ? "СТОП! (Завршив)"
-                  : "СТОП!"}
+              {hasSubmitted ? t("sentCheck") : allFilled ? t("stopFilled") : t("stop")}
             </button>
           )}
           <p className="mt-2 text-center text-[11px] text-ink-soft">
             {countingDown
-              ? `Можеш да испратиш и порано — тајмерот истекува за ${remaining ?? 0}с.`
+              ? t("roundFooterCountingDown", { seconds: remaining ?? 0 })
               : hasSubmitted
-                ? "Твоите одговори се заклучени. Чекаме ги другите…"
+                ? t("roundFooterSubmitted")
                 : timeUp
-                  ? "Времето истече — се праќаат одговорите."
+                  ? t("roundFooterTimeUp")
                   : allFilled
-                    ? "Имаш сите шест — стисни за да им дадеш 10 секунди на другите."
-                    : `${filled}/${room.categories.length} пополнети. Првиот „СТОП!“ го стартува тајмерот.`}
+                    ? t("roundFooterFilled")
+                    : t("roundFooterProgress", {
+                        filled,
+                        total: room.categories.length,
+                      })}
           </p>
         </div>
       </footer>

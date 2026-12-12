@@ -2,6 +2,7 @@
 
 import { useRef } from "react";
 import type { ChangeEvent } from "react";
+import { useLanguage } from "@/hooks/useLanguage";
 import { transliterate } from "@/lib/game/transliterate";
 
 type AnswerFieldProps = {
@@ -29,9 +30,16 @@ export function AnswerField({
   onValueChange,
   onEnter,
 }: AnswerFieldProps) {
+  const { language, t } = useLanguage();
   const inputRef = useRef<HTMLInputElement>(null);
 
   const handleChange = (event: ChangeEvent<HTMLInputElement>) => {
+    // English answers are clean Latin text: no transliteration while typing.
+    if (language === "en") {
+      onValueChange(event.currentTarget.value);
+      return;
+    }
+
     const element = event.currentTarget;
     const rawValue = element.value;
     const caret = element.selectionStart ?? rawValue.length;
@@ -52,9 +60,10 @@ export function AnswerField({
     onValueChange(converted);
   };
 
-  // A pending digraph ("s" waiting to become "ш") resolves when the field
-  // loses focus, so the stored answer is always clean Cyrillic.
+  // A pending digraph ("s" waiting to become the Cyrillic "sh") resolves when
+  // the field loses focus, so the stored answer is always clean Cyrillic.
   const handleBlur = () => {
+    if (language === "en") return;
     const converted = transliterate(value);
     if (converted !== value) onValueChange(converted);
   };
@@ -89,7 +98,7 @@ export function AnswerField({
         autoCorrect="off"
         spellCheck={false}
         enterKeyHint={enterKeyHint}
-        placeholder={`${label} на ${letter}`}
+        placeholder={t("answerPlaceholder", { label, letter })}
         className="h-12 w-full rounded-xl border border-line bg-surface px-3.5 text-base font-medium text-ink shadow-sm outline-none transition placeholder:font-normal placeholder:text-ink-soft/40 focus:border-accent focus:ring-4 focus:ring-accent/15 disabled:bg-paper disabled:text-ink-soft"
       />
     </div>

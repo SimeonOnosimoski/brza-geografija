@@ -2,6 +2,7 @@
 
 import { useRouter } from "next/navigation";
 import { useState, useSyncExternalStore } from "react";
+import { useLanguage } from "@/hooks/useLanguage";
 import {
   MAX_NICKNAME_LENGTH,
   getNicknameServerSnapshot,
@@ -20,17 +21,9 @@ import {
   normalizeRoomCode,
 } from "@/lib/room/api";
 
-const ERRORS: Record<string, string> = {
-  off: "Игрите во живо не се достапни во ова издание.",
-  network: "Врската е слаба — обиди се повторно.",
-  "not-found": "Нема соба со тој код.",
-  "in-progress": "Играта во таа соба е во тек.",
-  code: "Не успеавме да создадеме соба — обиди се повторно.",
-  schema: "Табелите за соба не се создадени — изврши supabase/schema.sql.",
-};
-
 export function MultiplayerEntry() {
   const router = useRouter();
+  const { language, t } = useLanguage();
   const enabled = isMultiplayerEnabled();
   // Same stored nickname as the daily leaderboard, so it is typed once.
   const nickname = useSyncExternalStore(
@@ -42,10 +35,19 @@ export function MultiplayerEntry() {
   const [busy, setBusy] = useState<"create" | "join" | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  const errors: Record<string, string> = {
+    off: t("errorOff"),
+    network: t("errorNetwork"),
+    "not-found": t("errorNotFound"),
+    "in-progress": t("errorInProgress"),
+    code: t("errorCode"),
+    schema: t("errorSchema"),
+  };
+
   if (!enabled) {
     return (
       <p className="mt-2 rounded-xl border border-line bg-paper px-3 py-2.5 text-[11px] leading-relaxed text-ink-soft">
-        Собите во живо бараат Supabase врска. Дневниот предизвик работи и без неа.
+        {t("roomsNeedSupabase")}
       </p>
     );
   }
@@ -59,11 +61,11 @@ export function MultiplayerEntry() {
 
     setBusy(null);
     if (!result.ok) {
-      setError(apiErrorMessage(result, ERRORS));
+      setError(apiErrorMessage(result, errors, language));
       return;
     }
     if (!result.code) {
-      setError(ERRORS.code);
+      setError(errors.code);
       return;
     }
 
@@ -74,7 +76,7 @@ export function MultiplayerEntry() {
   const handleJoin = async () => {
     const clean = normalizeRoomCode(code);
     if (clean.length !== ROOM_CODE_LENGTH) {
-      setError(`Кодот има точно ${ROOM_CODE_LENGTH} знаци.`);
+      setError(t("codeLength", { count: ROOM_CODE_LENGTH }));
       return;
     }
 
@@ -86,7 +88,7 @@ export function MultiplayerEntry() {
 
     setBusy(null);
     if (!result.ok) {
-      setError(apiErrorMessage(result, ERRORS));
+      setError(apiErrorMessage(result, errors, language));
       return;
     }
 
@@ -100,7 +102,7 @@ export function MultiplayerEntry() {
         htmlFor="room-nickname"
         className="flex items-baseline justify-between gap-2 text-[10px] font-bold tracking-[0.12em] text-ink-soft uppercase"
       >
-        Име во собата
+        {t("roomNickname")}
         <span className="font-mono text-[10px] font-semibold text-ink-soft/50 tabular-nums">
           {nickname.length}/{MAX_NICKNAME_LENGTH}
         </span>
@@ -123,7 +125,7 @@ export function MultiplayerEntry() {
         disabled={busy !== null}
         className="h-12 w-full rounded-xl bg-accent px-4 text-sm font-bold text-white shadow-[0_4px_0_#3f2bb3] transition active:translate-y-0.5 active:shadow-[0_3px_0_#3f2bb3] disabled:opacity-60"
       >
-        {busy === "create" ? "Се создава соба…" : "Креирај соба"}
+        {busy === "create" ? t("creatingRoom") : t("createRoom")}
       </button>
 
       <div className="flex items-stretch gap-2 pt-0.5">
@@ -139,7 +141,7 @@ export function MultiplayerEntry() {
           autoComplete="off"
           autoCapitalize="characters"
           spellCheck={false}
-          aria-label="Код на соба"
+          aria-label={t("roomCodeLabel")}
           placeholder="BG49K"
           className="h-12 w-32 rounded-xl border border-line bg-paper px-3 text-center font-mono text-base font-bold tracking-[0.28em] text-ink uppercase shadow-sm outline-none transition placeholder:tracking-[0.28em] placeholder:text-ink-soft/30 focus:border-accent focus:ring-4 focus:ring-accent/15"
         />
@@ -149,7 +151,7 @@ export function MultiplayerEntry() {
           disabled={busy !== null}
           className="h-12 flex-1 rounded-xl border border-ink/15 bg-paper px-4 text-sm font-bold text-ink transition active:translate-y-0.5 disabled:opacity-60"
         >
-          {busy === "join" ? "Се влегува…" : "Влези со код"}
+          {busy === "join" ? t("joining") : t("joinWithCode")}
         </button>
       </div>
 

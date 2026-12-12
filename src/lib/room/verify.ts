@@ -1,4 +1,6 @@
+import { languageForLetter } from "@/lib/game/constants";
 import { isDictionaryWord, isGenericAnswer } from "@/lib/game/dictionary";
+import { isEnglishDictionaryWord } from "@/lib/game/dictionaryEn";
 import { getStartingLetter, normalizeAnswer } from "@/lib/game/normalize";
 import { MIN_ANSWER_LENGTH } from "@/lib/game/scoring";
 import { findVerifiedWords, isLearned } from "@/lib/game/verifiedWords";
@@ -26,13 +28,15 @@ export type ResolvedSubmission = { id: string; answers: Record<string, StoredAns
  * dozens and the free tier's rate limit never drops an answer.
  *
  * When the checker is unavailable the answer keeps `valid: null`, which the
- * room can still override with the „Одобри“ vote.
+ * room can still override with the approval vote.
  */
 export async function resolveSubmissions(
   room: MpRoom,
   submissions: readonly MpSubmission[],
 ): Promise<ResolvedSubmission[]> {
   const letter = room.letter ?? "";
+  // Rooms are Macedonian or English; the stored letter decides which.
+  const language = languageForLetter(letter);
   const changed: ResolvedSubmission[] = [];
   /** Placed answers per submission, keyed by the submission id. */
   const pendingBySubmission = new Map<string, Array<Pending & { slot: string }>>();
@@ -47,12 +51,12 @@ export async function resolveSubmissions(
       if (answer.valid === true || answer.valid === false) continue;
 
       const category = room.categories.find((item) => String(item.slot) === slot);
-      const normalized = answer.normalized || normalizeAnswer(answer.text);
+      const normalized = answer.normalized || normalizeAnswer(answer.text, language);
 
       if (
         !category ||
         normalized.length < MIN_ANSWER_LENGTH ||
-        getStartingLetter(answer.text) !== letter
+        getStartingLetter(answer.text, language) !== letter
       ) {
         next[slot] = { ...answer, normalized, valid: false };
         touched = true;
@@ -61,13 +65,19 @@ export async function resolveSubmissions(
 
       // Category names and generic class nouns never count, even when the
       // dictionary or the model would happily accept them.
-      if (isGenericAnswer(normalized)) {
+      if (language === "mk" && isGenericAnswer(normalized)) {
         next[slot] = { ...answer, normalized, valid: false };
         touched = true;
         continue;
       }
 
-      if (category.classicId && isDictionaryWord(category.classicId, normalized)) {
+      const known =
+        category.classicId != null &&
+        (language === "en"
+          ? isEnglishDictionaryWord(category.classicId, normalized)
+          : isDictionaryWord(category.classicId, normalized));
+
+      if (known) {
         next[slot] = { ...answer, normalized, valid: true };
         touched = true;
         continue;
@@ -91,10 +101,13 @@ export async function resolveSubmissions(
   // Words a room already taught the game (public.verified_words) are accepted
   // here, before anything is sent to /api/verify. Only the rest is batched.
   const learnedSlots = new Set<string>();
-  const learned = await findVerifiedWords(Array.from(deduped.values()).map((item) => ({
-    category: item.category,
-    word: item.answer,
-  })));
+  const learned = await findVerifiedWords(
+    Array.from(deduped.values()).map((item) => ({
+      category: item.category,
+      word: item.answer,
+    })),
+    language,
+  );
 
   if (learned.size > 0) {
     for (const [submissionId, pending] of pendingBySubmission) {
@@ -102,7 +115,7 @@ export async function resolveSubmissions(
       if (!target) continue;
 
       for (const item of pending) {
-        if (!isLearned(learned, item.category, item.normalized)) continue;
+        if (!isLearned(learned, item.category, item.normalized, language)) continue;
         target.answers[item.slot] = { ...target.answers[item.slot], valid: true };
         learnedSlots.add(`${submissionId}\u0000${item.slot}`);
         deduped.delete(`${item.category}\u0000${item.normalized}`);
@@ -112,7 +125,7 @@ export async function resolveSubmissions(
 
   if (deduped.size === 0) return changed;
 
-  const verdicts = await requestVerification(letter, Array.from(deduped.values()));
+  const verdicts = await requestVerification(letter, Array.from(deduped.values()), language);
   if (!verdicts) return changed;
 
   const bySubmission = new Map(changed.map((item) => [item.id, item]));
@@ -126,7 +139,7 @@ export async function resolveSubmissions(
       // others must not undo it.
       if (learnedSlots.has(`${submissionId}\u0000${item.slot}`)) continue;
 
-      const verdict = verdictFor(verdicts, item.category, item.normalized);
+      const verdict = verdictFor(verdicts, item.category, item.normalized, language);
       target.answers[item.slot] = {
         ...target.answers[item.slot],
         valid: verdict ? verdict.valid : null,
