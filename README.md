@@ -1,12 +1,16 @@
 # Брза географија
 
-A daily word game in Macedonian, in the style of *Scattergories* / "Name, Place, Animal, Thing".
-You get one letter and six categories (country, city, river, mountain, plant, animal) and race
-the stopwatch to fill them in. There is a **daily challenge** that is the same for everyone, and
-**multiplayer rooms** where friends play live rounds against each other.
+A daily word game in Macedonian and English, in the style of *Scattergories* / "Name, Place,
+Animal, Thing". You get one letter and six categories (country, city, river, mountain, plant,
+animal) and race the stopwatch to fill them in. There is a **daily challenge** that is the same
+for everyone, and **multiplayer rooms** where friends play live rounds against each other.
 
 **Tech stack:** Next.js 16 (App Router), React 19, TypeScript, Tailwind CSS 4, Supabase
-The UI is in Macedonian (Cyrillic).
+The UI is fully bilingual with an **MK | EN** toggle. English mode is called **Fast Geography**,
+draws letters from A–Z (without Q, W, X, Y) and checks words against an offline core English
+dictionary (`src/lib/game/dictionaryEn.ts`). Macedonian mode keeps the larger dictionary and
+the Latin-to-Cyrillic transliteration engine. Each language has its own daily attempt and
+letter.
 
 ## Features
 
@@ -94,6 +98,23 @@ src/
 supabase/schema.sql           Tables, row level security policies
 ```
 
+## Testing & CI
+
+Unit tests use Vitest. `npm test` runs **31 tests** in three files under
+`src/lib/game/__tests__/`:
+
+- `transliterate.test.ts` — Latin-to-Cyrillic conversion, including `lj`, `nj`, `dz`, `dž`,
+  `š`, `č`, `ž` and capital letters.
+- `normalize.test.ts` — trimming, lowercasing, punctuation and accent stripping for `mk` and
+  `en`, plus the starting-letter check.
+- `scoring.test.ts` — daily points (valid, duplicate, empty, wrong letter) and multiplayer
+  badges (unique, shared), in both languages. It also proves `dictionaryEn` works with no
+  network.
+
+The GitHub Actions workflow in `.github/workflows/ci.yml` runs on every push and pull request
+to `main`. It installs with `npm ci`, generates Next.js route types with `next typegen`, then
+runs `npx tsc --noEmit`, `npm run lint` and `npm test`.
+
 ## Running it locally
 
 Requires Node.js 20+.
@@ -104,7 +125,7 @@ cp .env.example .env.local   # fill in what you have, everything is optional
 npm run dev                  # http://localhost:3000
 ```
 
-Other scripts: `npm run build`, `npm run start`, `npm run lint`.
+Other scripts: `npm run build`, `npm run start`, `npm run lint`, `npm test`.
 
 ### Environment variables
 
@@ -147,4 +168,3 @@ Without a Groq key the checker falls back to the dictionary and Wikipedia.
   code. The check constraints cap score at 70, but nothing verifies the answers behind it.
 - **The request body is unbounded.** The 60-entry cap is applied after `request.json()` has
   already parsed the whole body, and `Content-Type` is not enforced.
-- No automated tests yet.
